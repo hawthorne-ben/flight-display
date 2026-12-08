@@ -5,6 +5,7 @@
 
 #include "aafont.h"
 #include "airlines.h"
+#include "clouds.h"
 #include "board.h"
 #include "config.h"
 #include "display.h"
@@ -18,7 +19,10 @@
 #include "fonts/Mono16.h"
 #include "fonts/SerifMed30.h"
 #include "fonts/SerifReg18.h"
+#include "fonts/SerifReg22.h"
 #include "fonts/SerifSemi22.h"
+#include "fonts/SerifSemi26.h"
+#include "fonts/SerifSemi30.h"
 #include "fonts/SerifSemi36.h"
 
 static GFXcanvas16* c;
@@ -32,7 +36,7 @@ static constexpr uint32_t BG_RGB = 0x0C0C0E;
 static constexpr uint16_t BG = rgb24(BG_RGB);
 static constexpr uint16_t PANEL = rgb(22, 22, 25);
 static constexpr uint16_t TEXT = rgb(240, 236, 228);
-static constexpr uint16_t MUTED = rgb(140, 136, 128);
+static constexpr uint16_t MUTED = rgb(186, 181, 172);  // subtitles; brighter than it looks on a Mac, TN panels wash out
 static constexpr uint16_t DIVIDER = rgb(52, 50, 48);
 static constexpr uint16_t PLANE = rgb(226, 222, 214);
 static constexpr uint16_t PLANE_WING = rgb(176, 173, 166);
@@ -153,10 +157,10 @@ static void drawPointer(int16_t cx, int16_t cy, int16_t r, float deg, uint16_t c
 }
 
 // Thin horizontal arrow from x, vertically centred on midY. Returns x past the head.
-static int16_t drawArrow(int16_t x, int16_t midY, int16_t len, uint16_t color) {
-  int16_t head = 7;
-  c->fillRect(x, midY, len - head, 2, color);
-  c->fillTriangle(x + len - head, midY - 5, x + len - head, midY + 6, x + len, midY + 1, color);
+static int16_t drawArrow(int16_t x, int16_t midY, int16_t len, uint16_t color, int16_t head = 7) {
+  c->fillRect(x, midY, len - head, head > 5 ? 2 : 1, color);
+  c->fillTriangle(x + len - head, midY - head * 5 / 7, x + len - head, midY + head * 6 / 7, x + len, midY + (head > 5),
+                  color);
   return x + len;
 }
 
@@ -192,10 +196,43 @@ static void drawClock(const Snapshot* s, const UiStatus& st) {
   if (dot) c->fillCircle(x + 10, y - 5, 3, dot);
 }
 
+static constexpr float HEADING_LOADER = 35;
 static constexpr int16_t RING_CX = PANEL_W / 2, RING_CY = 176, RING_R = 80;
 
-static void drawPanel(const Snapshot* s, const UiStatus& st) {
-  c->fillRect(0, 0, PANEL_W, SCREEN_H, PANEL);
+// Far deck dim and dense, near deck brighter and broken, so the gaps show depth.
+static const CloudLook kClouds{PANEL, rgb(44, 48, 57), rgb(88, 94, 108), 0.62f, 0.42f};
+
+// Plane sprites, rendered once and pasted every frame (re-rendering the vector
+// plane each frame is too slow on the Feather). Premultiplied colour + coverage.
+struct Sprite {
+  int16_t size;
+  uint16_t* px;
+  uint8_t* alpha;
+  uint32_t key;  // what's in it; 0 = nothing
+  bool alloc(int16_t n) {
+    size = n;
+    px = (uint16_t*)malloc(n * n * sizeof(uint16_t));  // large: lands in PSRAM
+    alpha = (uint8_t*)malloc(n * n);
+    return px && alpha;
+  }
+  // Re-render if `k` differs from what's there.
+  void render(uint32_t k, float sz, float track, PlaneFamily fam, const PlaneStyle& style) {
+    if (k == key || !px) return;
+    key = k;
+    memset(px, 0, size * size * sizeof(uint16_t));
+    memset(alpha, 0, size * size);
+    drawPlane(px, size, size, size / 2.0f, size / 2.0f, sz, track, fam, style, alpha);
+  }
+  void paste(int16_t cx, int16_t cy) {
+    if (px) spriteComposite(c->getBuffer(), SCREEN_W, PANEL_W, SCREEN_H, cx - size / 2, cy - size / 2, px, alpha, size, size);
+  }
+};
+static Sprite heroSprite, loaderSprite;
+
+// Panel background with the cloud deck drifting `driftDeg` at `pxPerSec`.
+static void drawPanel(const Snapshot* s, const UiStatus& st, float driftDeg, float pxPerSec) {
+  cloudsStep(st.nowMs, driftDeg, pxPerSec);
+  cloudsDraw(c->getBuffer(), SCREEN_W, 0, 0, PANEL_W, SCREEN_H, kClouds);
   drawClock(s, st);
   // Compass ring the aircraft sits in: north tick at the top.
   c->drawCircle(RING_CX, RING_CY, RING_R, DIVIDER);
@@ -212,18 +249,24 @@ static void drawLogo(int16_t x, int16_t y, const Flight& f, const Brand& b) {
   drawCenteredIn(x, LOGO_PX, y + (LOGO_PX + SerifSemi22.capHeight) / 2, &SerifSemi22, BG, b.airline->iata);
 }
 
+// Callsign, else tail number. With neither (often a "~" address relayed by
+// ground radar), the raw hex means nothing to anyone, so say so plainly.
 static const char* displayName(const Flight& f) {
   if (*f.callsign) return f.callsign;
   if (*f.reg) return f.reg;
-  return f.hex;
+  return "Unidentified";
 }
 
 // ---------------------------------------------------------------- flight screen
 
 static void drawAircraft(const Flight& f, const Brand& b) {
   PlaneStyle style{PLANE, PLANE_WING, PLANE_DETAIL, PLANE_DARK, 0xFFFF, PLANE_SHADOW, b.accent};
-  drawPlane(c->getBuffer(), SCREEN_W, SCREEN_H, RING_CX, RING_CY, RING_R * 1.62f, f.trackDeg,
-            planeFamily(f.typeCode), style);
+  // No type (common for ground-radar relays): guess from speed rather than
+  // defaulting to an airliner; anything this slow is almost always a light plane.
+  PlaneFamily fam = *f.typeCode || f.speedKt >= 150 ? planeFamily(f.typeCode) : PlaneFamily::LightProp;
+  uint32_t key = 1 + ((uint32_t)fam << 28 ^ (uint32_t)lroundf(f.trackDeg) << 16 ^ b.accent);
+  heroSprite.render(key, RING_R * 1.62f, f.trackDeg, fam, style);
+  heroSprite.paste(RING_CX, RING_CY);
 
   // Where to look: a dot on the ring at the bearing from home.
   float a = f.bearingDeg * (float)M_PI / 180.0f;
@@ -243,32 +286,62 @@ static void drawIdentity(const Flight& f, const Brand& b) {
     drawLogo(COL_X, 14, f, b);
     int16_t x = COL_X + LOGO_PX + 12, w = RIGHT - x;
     const char* name = f.route == Lookup::Known && *f.airline ? f.airline : num;
-    drawFitted(x, 34, &SerifSemi22, b.accent, name, w);
-    drawText(x, 56, &Mono16, MUTED, num);
+    drawFitted(x, 34, &SerifSemi22, TEXT, name, w);
+    drawText(x, 56, &Mono16, b.accent, num);
   } else {
     // No airline: private or unknown operator. Lead with the tail number.
-    drawFitted(COL_X, 34, &SerifSemi22, TEXT, num, COL_W);
+    drawFitted(COL_X, 34, &SerifSemi22, TEXT, *f.callsign || *f.reg ? num : "Unidentified aircraft", COL_W);
     if (f.route == Lookup::Known && *f.airline) drawFitted(COL_X, 56, &Mono16, MUTED, f.airline, COL_W);
   }
 }
 
+// "Los Angeles -> Seattle" in the largest size that fits; airport codes under it.
 static void drawRouteBlock(const Flight& f, const Brand& b) {
   constexpr int16_t y = 116;
   if (f.route == Lookup::Known && *f.origin && *f.dest) {
-    int16_t x = drawText(COL_X, y, &SerifSemi36, TEXT, f.origin);
-    x = drawArrow(x + 10, y - SerifSemi36.capHeight / 2 - 1, 34, b.accent);
-    drawText(x + 10, y, &SerifSemi36, TEXT, f.dest);
-    char cities[64];
-    snprintf(cities, sizeof cities, "%s to %s", *f.originCity ? f.originCity : f.origin,
-             *f.destCity ? f.destCity : f.dest);
-    drawFitted(COL_X, 142, &SerifReg18, MUTED, cities, COL_W);
+    const char* from = *f.originCity ? f.originCity : f.origin;
+    const char* to = *f.destCity ? f.destCity : f.dest;
+    static const AAFont* const sizes[] = {&SerifSemi36, &SerifSemi30, &SerifSemi26, &SerifSemi22};
+    const AAFont* font = sizes[3];
+    int16_t arrow = 0, gap = 0;
+    for (const AAFont* fs : sizes) {
+      arrow = fs->capHeight + 10;
+      gap = fs->capHeight / 3 + 2;
+      if (textWidth(fs, from) + textWidth(fs, to) + arrow + 2 * gap <= COL_W) {
+        font = fs;
+        break;
+      }
+    }
+    // Still too long at the smallest size: share the width, cutting the longer name first.
+    int16_t room = COL_W - arrow - 2 * gap, wFrom = textWidth(font, from), wTo = textWidth(font, to);
+    if (wFrom + wTo > room) {
+      if (wTo <= room / 2) wFrom = room - wTo;
+      else if (wFrom <= room / 2) wTo = room - wFrom;
+      else wFrom = wTo = room / 2;
+    }
+    int16_t x = drawFitted(COL_X, y, font, TEXT, from, wFrom);
+    x = drawArrow(x + gap, y - font->capHeight / 2 - 1, arrow, b.accent);
+    drawFitted(x + gap, y, font, TEXT, to, wTo);
+
+    x = drawText(COL_X, 142, &Mono16, MUTED, f.origin);
+    x = drawArrow(x + 6, 142 - 6, 16, MUTED, 5);
+    drawText(x + 6, 142, &Mono16, MUTED, f.dest);
   } else if (f.route != Lookup::Pending) {
     drawText(COL_X, 142, &SerifReg18, MUTED, "Route not listed");
   }  // Pending: leave blank rather than flash "unknown" for a second
 }
 
+// Which way, and how far: a small compass whose needle points from you toward
+// the aircraft, mirroring the dot on the big ring.
+static void drawBearingGlyph(int16_t cx, int16_t cy, float deg, uint16_t accent) {
+  constexpr int16_t r = 11;
+  c->drawCircle(cx, cy, r, MUTED);
+  c->drawFastVLine(cx, cy - r - 3, 3, MUTED);  // north tick
+  drawPointer(cx, cy, r - 3, deg, accent);
+}
+
 static void drawStats(const Flight& f, const Brand& b) {
-  constexpr int16_t col2 = COL_X + COL_W / 2, y1 = 232, y2 = 258;
+  constexpr int16_t col2 = COL_X + COL_W / 2, y1 = 232, y2 = 260;
   char buf[16];
 
   withCommas(f.altFt, buf, sizeof buf);
@@ -281,13 +354,12 @@ static void drawStats(const Flight& f, const Brand& b) {
   x = drawText(col2, y1, &Mono16, TEXT, buf);
   drawText(x + 4, y1, &Mono12, MUTED, "kt");
 
+  // Distance and direction as one line: (glyph) 1.8 nm away NW
+  drawBearingGlyph(COL_X + 11, y2 - 6, f.bearingDeg, b.accent);
   snprintf(buf, sizeof buf, "%.1f", f.distNm);
-  x = drawText(COL_X, y2, &Mono16, TEXT, buf);
-  drawText(x + 4, y2, &Mono12, MUTED, "nm");
-
-  drawPointer(col2 + 6, y2 - 6, 7, f.bearingDeg, b.accent);
-  x = drawText(col2 + 18, y2, &Mono16, TEXT, compass(f.bearingDeg));
-  drawText(x + 6, y2, &Mono12, MUTED, "look");
+  x = drawText(COL_X + 30, y2, &Mono16, TEXT, buf);
+  x = drawText(x + 4, y2, &Mono12, MUTED, "nm away");
+  drawText(x + 8, y2, &Mono16, TEXT, compass(f.bearingDeg));
 }
 
 static void drawOthers(const Snapshot& s) {
@@ -301,6 +373,42 @@ static void drawOthers(const Snapshot& s) {
     strlcat(line, part, sizeof line);
   }
   drawFitted(COL_X, 300, &Mono12, MUTED, line, COL_W);
+}
+
+// Loading: a small jet crosses the ring on a loop while the deck streams past,
+// with lamp-style status: animated dots and pips for Wi-Fi, clock, flights.
+static void drawLoaderPlane(const UiStatus& st) {
+  constexpr uint32_t LOOP_MS = 9000;
+  float p = (st.nowMs % LOOP_MS) / (float)LOOP_MS;  // 0..1 along the path
+  float a = HEADING_LOADER * (float)M_PI / 180.0f, len = 300;
+  float x = RING_CX + sinf(a) * (p - 0.5f) * len, y = RING_CY - cosf(a) * (p - 0.5f) * len;
+  PlaneStyle style{PLANE, PLANE_WING, PLANE_DETAIL, PLANE_DARK, 0xFFFF, PLANE_SHADOW, ACCENT};
+  loaderSprite.render(1, 70, HEADING_LOADER, PlaneFamily::Narrowbody, style);
+  loaderSprite.paste(lroundf(x), lroundf(y));
+}
+
+// Loader text: animated dots and pips for Wi-Fi, clock, flights. Clears its own
+// box so animation frames can redraw just this.
+static constexpr int16_t LOADER_Y = 140, LOADER_H = 82;
+static void drawLoaderText(const UiStatus& st, const char* title, const char* detail) {
+  c->fillRect(COL_X, LOADER_Y, COL_W, LOADER_H, BG);
+  int dots = (st.nowMs / 400) % 4;
+  char line[40];
+  snprintf(line, sizeof line, "%s%.*s", title, dots, "...");
+  // Centre on the title without dots, so it doesn't shuffle as they grow.
+  drawText(COL_X + (COL_W - textWidth(&SerifSemi22, title)) / 2, 160, &SerifSemi22, TEXT, line);
+  if (detail && *detail) {
+    char buf[64];
+    fitText(&SerifReg18, detail, COL_W, buf, sizeof buf);
+    drawCenteredIn(COL_X, COL_W, 188, &SerifReg18, MUTED, buf);
+  }
+  int stage = !st.wifi ? 0 : !st.timeValid ? 1 : 2;
+  for (int i = 0; i < 3; i++) {
+    int16_t cx = COL_X + COL_W / 2 + (i - 1) * 16, cy = 214;
+    if (i < stage) c->fillCircle(cx, cy, 3, TEXT);
+    else if (i == stage) c->fillCircle(cx, cy, (st.nowMs / 300) % 2 ? 3 : 2, ACCENT);
+    else c->drawCircle(cx, cy, 3, MUTED);
+  }
 }
 
 static void drawMessage(const char* title, const char* detail) {
@@ -320,43 +428,71 @@ bool uiBegin() {
     Serial.println("ui: canvas allocation failed (is PSRAM enabled?)");
     return false;
   }
+  // Hero plane: up to ~70 px from centre plus its shadow. Loader jet is small.
+  if (!heroSprite.alloc(176) || !loaderSprite.alloc(96)) Serial.println("ui: sprite allocation failed");
   return true;
 }
 
-void uiRender(const Snapshot* s, const UiStatus& st) {
-  if (!c || !c->getBuffer()) return;
-  c->fillScreen(BG);
-  drawPanel(s, st);
+// Everything in the left panel: clouds, clock, ring, aircraft. Redrawn every frame.
+static void renderPanel(const Snapshot* s, const UiStatus& st) {
+  if (!s) {
+    drawPanel(s, st, HEADING_LOADER + 180, 14);
+    drawLoaderPlane(st);
+  } else if (s->count == 0) {
+    drawPanel(s, st, 70, 3);  // an idle drift
+  } else {
+    const Flight& f = s->flights[0];
+    // The deck streams past opposite the track, faster for faster aircraft.
+    drawPanel(s, st, f.trackDeg + 180, 4 + f.speedKt / 30);
+    drawAircraft(f, brandFor(f));
+  }
+}
 
+// The text column. Redrawn only when content changes (full frames).
+static void renderColumn(const Snapshot* s, const UiStatus& st) {
+  c->fillRect(PANEL_W, 0, SCREEN_W - PANEL_W, SCREEN_H, BG);
   char detail[64];
   if (!s) {
-    char joining[48];
-    snprintf(joining, sizeof joining, "Joining %s", settingsGet().ssid);
-    drawMessage(st.wifi ? "Looking up" : "Connecting", st.wifi ? "Checking the sky" : joining);
+    // drawn by the loader every frame
   } else if (s->count == 0) {
     if (!s->ok && s->updatedMs == 0) {
       drawMessage("Can't reach flight data", s->error);
     } else {
       snprintf(detail, sizeof detail, "Nothing within %d nm", (int)settingsGet().radiusNm);
-      drawMessage("Clear skies", detail);
+      drawMessage("Nothing nearby", detail);
     }
   } else {
     const Flight& f = s->flights[0];
     Brand b = brandFor(f);
-    drawAircraft(f, b);
     drawIdentity(f, b);
     drawRouteBlock(f, b);
     const char* type = f.type == Lookup::Known && *f.typeName ? f.typeName : "";
     bool hasRoute = f.route == Lookup::Known && *f.origin && *f.dest;
     // No route (private flights, mostly): the airframe takes the headline slot.
-    if (*type && hasRoute) drawFitted(COL_X, 180, &SerifReg18, TEXT, type, COL_W);
+    if (*type && hasRoute) drawFitted(COL_X, 182, &SerifReg22, TEXT, type, COL_W);
     else if (*type) drawFitted(COL_X, 108, &SerifSemi22, TEXT, type, COL_W);
     c->drawFastHLine(COL_X, 202, COL_W, DIVIDER);
     drawStats(f, b);
     drawOthers(*s);
   }
+}
 
-  displayPush(c->getBuffer());
+void uiRender(const Snapshot* s, const UiStatus& st, bool full) {
+  if (!c || !c->getBuffer()) return;
+  if (full) renderColumn(s, st);
+  renderPanel(s, st);
+  if (!s) {
+    char joining[48];
+    snprintf(joining, sizeof joining, "Joining %s", settingsGet().ssid);
+    drawLoaderText(st, st.wifi ? "Looking up" : "Connecting", st.wifi ? "Checking the sky" : joining);
+  }
+
+  if (full) {
+    displayPush(c->getBuffer());
+  } else {
+    displayPushRect(c->getBuffer(), 0, 0, PANEL_W, SCREEN_H);  // clouds, plane
+    if (!s) displayPushRect(c->getBuffer(), COL_X, LOADER_Y, COL_W, LOADER_H);  // dots and pips
+  }
 }
 
 // ---------------------------------------------------------------- setup screen

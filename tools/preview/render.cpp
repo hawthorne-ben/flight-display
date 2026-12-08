@@ -1,49 +1,205 @@
+// Fixed review samples for the UI. Keep this list stable between revisions so
+// before/after sheets line up; add cases at the end rather than reshuffling.
+// Output: out/<name>.png per screen, plus out/review.png with all of them.
 #include "Arduino.h"
-#include "ui.h"
-#include "display.h"
 #include "board.h"
-#include "settings.h"
+#include "display.h"
 #include "logos.h"
-Settings settingsGet(){ Settings s{}; strcpy(s.ssid,"HomeNetwork"); s.radiusNm=6; return s; }
+#include "settings.h"
+#include "ui.h"
 #include <stdio.h>
+
+Settings settingsGet() {
+  Settings s{};
+  strcpy(s.ssid, "HomeNetwork");
+  s.radiusNm = 6;
+  return s;
+}
 FakeSerial Serial;
 static const char* outName;
-bool displayBegin(){return true;}
-void displaySetBrightness(uint8_t){}
-void displayPush(uint16_t* px){
-  FILE* f=fopen(outName,"wb"); fprintf(f,"P6 %d %d 255\n",SCREEN_W,SCREEN_H);
-  for(int i=0;i<SCREEN_W*SCREEN_H;i++){uint16_t p=px[i]; uint8_t c[3]={(uint8_t)((p>>11)<<3),(uint8_t)(((p>>5)&63)<<2),(uint8_t)((p&31)<<3)}; fwrite(c,1,3,f);} fclose(f);}
-static float gTrack=0;
-static Flight mk(const char* cs,const char* reg,const char* t,int alt,int vr,float gs,float d,float b){Flight f{};f.trackDeg=gTrack;strcpy(f.callsign,cs);strcpy(f.reg,reg);strcpy(f.typeCode,t);strcpy(f.hex,"a1d0a3");f.altFt=alt;f.vertRateFpm=vr;f.speedKt=gs;f.distNm=d;f.bearingDeg=b;return f;}
-static void route(Flight& f,const char* al,const char* o,const char* oc,const char* d,const char* dc){f.route=Lookup::Known;strcpy(f.airline,al);strcpy(f.origin,o);strcpy(f.originCity,oc);strcpy(f.dest,d);strcpy(f.destCity,dc);}
-int main(){
-  uiBegin(); logosBegin(); UiStatus st{}; st.wifi=true; st.timeValid=true; st.now.tm_hour=16; st.now.tm_min=42; st.nowMs=1000;
-  Snapshot s{}; s.ok=true; s.updatedMs=1000;
-  s.flights[0]=mk("RPA5811","N216JQ","E75L",14600,-1664,327,4.2f,48); route(s.flights[0],"Republic Airways","JFK","New York","ORD","Chicago");
-  s.flights[0].type=Lookup::Known; strcpy(s.flights[0].typeName,"Embraer EMB-175 LR");
-  s.flights[1]=mk("DAL1","N123DL","A333",8200,1500,250,7.9f,200); route(s.flights[1],"Delta Air Lines","JFK","New York","LHR","London");
-  s.flights[2]=mk("","N8823K","C172",2500,0,98,12.3f,300); s.flights[2].route=Lookup::Unknown;
-  s.count=3; s.totalInRange=9;
-  gTrack=0; outName="busy.ppm"; s.flights[0].trackDeg=162; uiRender(&s,st);
-  struct V{const char* cs;const char* reg;const char* t;const char* tn;const char* al;const char* o;const char* oc;const char* d;const char* dc;float trk;const char* file;};
-  V vs[]={
-    {"ASA1187","N283AK","B39M","Boeing 737 MAX 9","Alaska Airlines","SFO","San Francisco","SEA","Seattle",340,"alaska_737.ppm"},
-    {"UAL1734","N37502","A321","Airbus A321-211","United Airlines","SFO","San Francisco","EWR","Newark",85,"united_a321.ppm"},
-    {"DAL167","N501DN","A359","Airbus A350-941","Delta Air Lines","ICN","Seoul","SEA","Seattle",130,"delta_a350.ppm"},
-    {"BAW49","G-ZBKA","B789","Boeing 787-9","British Airways","LHR","London","SEA","Seattle",200,"ba_787.ppm"},
-    {"KAL214","HL7644","B748","Boeing 747-8F","Korean Air","ANC","Anchorage","LAX","Los Angeles",160,"korean_747.ppm"},
-    {"SKW3404","N618QX","CRJ9","Bombardier CRJ-900","SkyWest Airlines","SLC","Salt Lake City","SFO","San Francisco",250,"skywest_crj.ppm"},
-    {"QXE2211","N441QX","DH8D","De Havilland DHC-8-402","Horizon Air","PDX","Portland","SEA","Seattle",350,"horizon_q400.ppm"},
-  };
-  for(auto& v:vs){Snapshot x=s; Flight& f=x.flights[0]; f=mk(v.cs,v.reg,v.t,6200,-900,210,2.3f,60); f.trackDeg=v.trk; route(f,v.al,v.o,v.oc,v.d,v.dc); f.type=Lookup::Known; strcpy(f.typeName,v.tn); outName=v.file; uiRender(&x,st);}
-  Snapshot u=s; u.count=1; u.flights[0]=mk("N8823K","N8823K","C172",2500,0,98,1.1f,135); u.flights[0].trackDeg=300; u.flights[0].route=Lookup::Unknown; u.flights[0].type=Lookup::Known; strcpy(u.flights[0].typeName,"Cessna 172 Skyhawk");
-  outName="unknown.ppm"; uiRender(&u,st);
-  Snapshot hh=u; hh.flights[0]=mk("N911KC","N911KC","EC35",900,0,110,0.8f,20); hh.flights[0].trackDeg=45; hh.flights[0].route=Lookup::Unknown; outName="heli.ppm"; uiRender(&hh,st);
-  Snapshot l=s; route(l.flights[0],"Deutsche Lufthansa Aktiengesellschaft","FRA","Frankfurt am Main","SFO","San Francisco");strcpy(l.flights[0].callsign,"DLH454");strcpy(l.flights[0].typeCode,"A359");strcpy(l.flights[0].typeName,"Airbus A350-941 with a long variant name");l.flights[0].altFt=37000;l.flights[0].vertRateFpm=0;l.flights[0].trackDeg=270;
-  outName="long.ppm"; uiRender(&l,st);
-  Snapshot e{}; e.ok=true; e.updatedMs=1000; outName="empty.ppm"; uiRender(&e,st);
-  st.wifi=false; outName="boot.ppm"; uiRender(nullptr,st);
-  NetInfo n{}; n.mode=NetMode::Setup; strcpy(n.apSsid,"Flight Display-1A2B"); strcpy(n.apPass,"k7mqx2hwpe");
-  outName="setup.ppm"; uiRenderSetup(n,st);
-  strcpy(n.message,"Can't reach \"HomeNetwork\"."); n.apClients=1; outName="setup_phone.ppm"; uiRenderSetup(n,st);
+bool displayBegin() { return true; }
+void displaySetBrightness(uint8_t) {}
+void displayPushRect(const uint16_t*, int16_t, int16_t, int16_t, int16_t) {}
+void displayPush(uint16_t* px) {
+  FILE* f = fopen(outName, "wb");
+  fprintf(f, "P6 %d %d 255\n", SCREEN_W, SCREEN_H);
+  for (int i = 0; i < SCREEN_W * SCREEN_H; i++) {
+    uint16_t p = px[i];
+    uint8_t c[3] = {(uint8_t)((p >> 11) << 3), (uint8_t)(((p >> 5) & 63) << 2), (uint8_t)((p & 31) << 3)};
+    fwrite(c, 1, 3, f);
+  }
+  fclose(f);
+}
+
+struct Spec {
+  const char *cs, *reg, *type, *typeName;
+  int alt, vr, kt;
+  float dist, bearing, track;
+  const char *airline, *o, *oc, *d, *dc;  // o == nullptr: route unknown; o == "" : implausible (airline only)
+};
+
+static Flight make(const Spec& s) {
+  Flight f{};
+  strcpy(f.hex, "a1d0a3");
+  strcpy(f.callsign, s.cs);
+  strcpy(f.reg, s.reg);
+  strcpy(f.typeCode, s.type);
+  f.altFt = s.alt;
+  f.vertRateFpm = s.vr;
+  f.speedKt = s.kt;
+  f.distNm = s.dist;
+  f.bearingDeg = s.bearing;
+  f.trackDeg = s.track;
+  if (s.typeName) {
+    f.type = Lookup::Known;
+    strcpy(f.typeName, s.typeName);
+  } else {
+    f.type = Lookup::Unknown;
+  }
+  if (!s.o) {
+    f.route = Lookup::Unknown;
+  } else {
+    f.route = Lookup::Known;
+    strcpy(f.airline, s.airline);
+    strcpy(f.origin, s.o);
+    strcpy(f.originCity, s.oc);
+    strcpy(f.dest, s.d);
+    strcpy(f.destCity, s.dc);
+  }
+  return f;
+}
+
+// Background traffic for the "also" line.
+static const Spec kOthers[] = {
+    {"DAL2290", "N916DU", "A321", "Airbus A321-211", 9100, 1800, 290, 4.6f, 20, 340, "Delta Air Lines", "SEA", "Seattle", "ATL", "Atlanta"},
+    {"N424DG", "N424DG", "SR22", "Cirrus SR22", 3500, 0, 150, 5.2f, 250, 90, nullptr, nullptr, nullptr, nullptr, nullptr},
+};
+
+static void render(const char* name, const Snapshot& s, const UiStatus& st) {
+  static char path[64];
+  snprintf(path, sizeof path, "%s.ppm", name);
+  outName = path;
+  uiRender(&s, st, true);
+}
+
+
+static Snapshot one(const Spec& main, int others) {
+  Snapshot s{};
+  s.ok = true;
+  s.updatedMs = 1000;
+  s.flights[0] = make(main);
+  for (int i = 0; i < others; i++) s.flights[1 + i] = make(kOthers[i]);
+  s.count = 1 + others;
+  s.totalInRange = s.count;
+  return s;
+}
+
+static void animate();
+
+int main(int argc, char** argv) {
+  if (argc > 1 && !strcmp(argv[1], "anim")) {
+    animate();
+    return 0;
+  }
+  uiBegin();
+  logosBegin();
+  UiStatus st{};
+  st.wifi = true;
+  st.timeValid = true;
+  st.now.tm_hour = 17;
+  st.now.tm_min = 42;
+  st.nowMs = 1000;
+
+  // South-flow arrivals into SEA pass overhead heading ~160, descending.
+  render("01_alaska_arrival", one({"ASA331", "N915AK", "B39M", "Boeing 737 MAX 9", 4200, -900, 182, 1.8f, 305, 162,
+                                   "Alaska Airlines", "LAX", "Los Angeles", "SEA", "Seattle"}, 2), st);
+  render("02_delta_widebody", one({"DAL197", "N510DN", "A359", "Airbus A350-941", 5600, -1100, 205, 3.1f, 20, 160,
+                                   "Delta Air Lines", "ICN", "Seoul", "SEA", "Seattle"}, 1), st);
+  render("03_horizon_q400", one({"QXE2042", "N441QX", "DH8D", "De Havilland Canada DHC-8-402", 3600, -700, 160, 1.2f,
+                                 200, 158, "Horizon Air", "PDX", "Portland", "SEA", "Seattle"}, 2), st);
+  render("04_united_departure", one({"UAL2155", "N37529", "B39M", "Boeing 737 MAX 9", 11800, 2400, 310, 4.4f, 70, 340,
+                                     "United Airlines", "SEA", "Seattle", "SFO", "San Francisco"}, 0), st);
+  render("05_emirates_heavy", one({"UAE229", "A6-EGO", "B77W", "Boeing 777-31H/ER", 6900, -1000, 220, 5.4f, 150, 165,
+                                   "Emirates", "DXB", "Dubai", "SEA", "Seattle"}, 1), st);
+  // Airline known, route rejected as implausible (or not in adsbdb): logo, no airports.
+  render("06_southwest_no_route", one({"SWA1289", "N8722L", "B38M", "Boeing 737 MAX 8", 7400, 0, 250, 2.6f, 95, 300,
+                                       "Southwest Airlines", "", "", "", ""}, 2), st);
+  // No logo on flash: brand-colour fallback tile.
+  render("07_condor_fallback", one({"CFG2050", "D-ANRA", "A339", "Airbus A330-941", 5100, -800, 210, 2.9f, 240, 162,
+                                    "Condor", "FRA", "Frankfurt", "SEA", "Seattle"}, 1), st);
+  render("08_private_cessna", one({"N172SP", "N172SP", "C172", "Cessna 172 Skyhawk", 2300, 0, 104, 1.4f, 135, 300,
+                                   nullptr, nullptr, nullptr, nullptr, nullptr}, 0), st);
+  render("09_helicopter", one({"N911KC", "N911KC", "EC35", "Eurocopter EC135", 1100, 0, 112, 0.9f, 15, 45, nullptr,
+                               nullptr, nullptr, nullptr, nullptr}, 0), st);
+  {  // Long names: truncation
+    Snapshot s = one({"DLH490", "D-AIXP", "A359", "Airbus A350-941 XWB long variant name", 37000, 0, 480, 5.9f, 330,
+                      250, "Deutsche Lufthansa Aktiengesellschaft", "FRA", "Frankfurt am Main", "SEA",
+                      "Seattle-Tacoma International"}, 2);
+    render("10_long_names", s, st);
+  }
+  {
+    Snapshot e{};
+    e.ok = true;
+    e.updatedMs = 1000;
+    render("11_clear_skies", e, st);
+  }
+  {
+    Snapshot s = one({"ASA331", "N915AK", "B39M", "Boeing 737 MAX 9", 4200, -900, 182, 1.8f, 305, 162,
+                      "Alaska Airlines", "LAX", "Los Angeles", "SEA", "Seattle"}, 2);
+    s.ok = false;  // last poll failed: amber dot by the clock
+    UiStatus stale = st;
+    stale.nowMs = 200000;
+    outName = "12_stale_data.ppm";
+    uiRender(&s, stale, true);
+  }
+  NetInfo n{};
+  n.mode = NetMode::Setup;
+  strcpy(n.apSsid, "Flight Display-1A2B");
+  strcpy(n.apPass, "k7mqx2hwpe");
+  outName = "13_setup.ppm";
+  uiRenderSetup(n, st);
+  render("15_long_city_pair", one({"UAL1981", "N77296", "B738", "Boeing 737-8", 9800, 1500, 280, 3.7f, 120, 140,
+                                   "United Airlines", "SFO", "San Francisco", "BOS", "Boston"}, 1), st);
+  render("16_longer_city_pair", one({"ANA7", "JA873A", "B789", "Boeing 787-9", 34000, 0, 470, 5.1f, 60, 290,
+                                     "All Nippon Airways", "SFO", "San Francisco", "NRT", "Tokyo Narita"}, 1), st);
+  {  // TIS-B target: no callsign, no registration, "~" address
+    Snapshot s = one({"", "", "", nullptr, 1800, 0, 95, 2.2f, 200, 330, nullptr, nullptr, nullptr, nullptr, nullptr}, 1);
+    strcpy(s.flights[0].hex, "~2b0d9a");
+    render("17_unidentified", s, st);
+  }
+  UiStatus off = st;
+  off.wifi = false;
+  outName = "14_connecting.ppm";
+  uiRender(nullptr, off, true);
+}
+
+// Frames for the review GIF: flight, loading, nothing nearby; 10 fps.
+static void animate() {
+  uiBegin();
+  logosBegin();
+  Snapshot fl = one({"ASA331", "N915AK", "B39M", "Boeing 737 MAX 9", 4200, -900, 182, 1.8f, 305, 162,
+                     "Alaska Airlines", "LAX", "Los Angeles", "SEA", "Seattle"}, 2);
+  Snapshot empty{};
+  empty.ok = true;
+  empty.updatedMs = 1000;
+  UiStatus st{};
+  st.wifi = true;
+  st.timeValid = true;
+  st.now.tm_hour = 17;
+  st.now.tm_min = 42;
+  static char path[64];
+  for (int scene = 0; scene < 3; scene++) {
+    for (int i = 0; i < 60; i++) {
+      st.nowMs = 1000 + i * 100;
+      snprintf(path, sizeof path, "anim/%d_%02d.ppm", scene, i);
+      outName = path;
+      if (scene == 0) uiRender(&fl, st, true);
+      if (scene == 1) {
+        UiStatus ld = st;
+        ld.timeValid = i >= 30;  // pips advance halfway through
+        uiRender(nullptr, ld, true);
+      }
+      if (scene == 2) uiRender(&empty, st, true);
+    }
+  }
 }

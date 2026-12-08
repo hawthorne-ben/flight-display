@@ -20,6 +20,9 @@ OUT = HERE.parent.parent / "firmware" / "flight_display" / "fonts"
 FONTS = [
     ("SerifSemi36", "CrimsonPro-SemiBold.ttf", 36),
     ("SerifSemi22", "CrimsonPro-SemiBold.ttf", 22),
+    ("SerifSemi30", "CrimsonPro-SemiBold.ttf", 30),  # city pairs step down 36 -> 30 -> 26 to fit
+    ("SerifSemi26", "CrimsonPro-SemiBold.ttf", 26),
+    ("SerifReg22", "CrimsonPro-Regular.ttf", 22),
     ("SerifReg18", "CrimsonPro-Regular.ttf", 18),
     ("SerifMed30", "CrimsonPro-Medium.ttf", 30),
     ("Mono16", "JetBrainsMono-Regular.ttf", 16),

@@ -23,8 +23,14 @@ struct PlaneStyle {
 
 // Draw into an RGB565 framebuffer of w x h, centred on (cx, cy). `size` is the
 // larger of length and wingspan in pixels; trackDeg 0 = nose up, clockwise.
+// With `alpha` (w x h, cleared to 0, fb cleared to black) it renders a sprite:
+// fb holds premultiplied colour and alpha the coverage, for spriteComposite().
 void drawPlane(uint16_t* fb, int16_t w, int16_t h, float cx, float cy, float size, float trackDeg,
-               PlaneFamily fam, const PlaneStyle& style);
+               PlaneFamily fam, const PlaneStyle& style, uint8_t* alpha = nullptr);
+
+// Paste a sprite from drawPlane(..., alpha) at x,y into dst (stride dstW), clipped to clipW x clipH.
+void spriteComposite(uint16_t* dst, int16_t dstW, int16_t clipW, int16_t clipH, int16_t x, int16_t y,
+                     const uint16_t* spr, const uint8_t* alpha, int16_t w, int16_t h);
 
 // Alpha-blend one RGB565 pixel; a is 0-255.
 static inline uint16_t blend565(uint16_t dst, uint16_t src, uint8_t a) {

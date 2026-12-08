@@ -14,7 +14,10 @@ struct UiStatus {
 };
 
 bool uiBegin();
-// snap == nullptr means no poll has completed yet.
-void uiRender(const Snapshot* snap, const UiStatus& st);
+// snap == nullptr means no poll has completed yet. Call at up to UI_FPS for the
+// clouds; `full` pushes the whole screen (content changed), otherwise only the
+// animated regions go to the panel.
+void uiRender(const Snapshot* snap, const UiStatus& st, bool full);
 // Setup-hotspot screen: Wi-Fi QR code, manual join details, and net status line.
 void uiRenderSetup(const NetInfo& n, const UiStatus& st);
+

@@ -10,7 +10,7 @@
 enum class Lookup : uint8_t { Pending, Known, Unknown };
 
 struct Flight {
-  char hex[7];        // ICAO 24-bit address, lowercase hex
+  char hex[8];        // ICAO 24-bit address, lowercase hex; "~" prefix = not a real ICAO address (TIS-B)
   char callsign[9];   // e.g. "DAL1", may be empty
   char reg[12];       // registration, e.g. "N216JQ", may be empty
   char typeCode[5];   // ICAO type designator, e.g. "E75L"

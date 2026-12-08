@@ -30,6 +30,13 @@ void displayPush(uint16_t* pixels) {
   tft.drawRGBBitmap(0, 0, pixels, SCREEN_W, SCREEN_H);
 }
 
+void displayPushRect(const uint16_t* pixels, int16_t x, int16_t y, int16_t w, int16_t h) {
+  tft.startWrite();
+  tft.setAddrWindow(x, y, w, h);
+  for (int16_t r = 0; r < h; r++) tft.writePixels((uint16_t*)pixels + (y + r) * SCREEN_W + x, w);
+  tft.endWrite();
+}
+
 void displaySetBrightness(uint8_t level) {
   ledcWrite(PIN_TFT_LITE, level);
 }

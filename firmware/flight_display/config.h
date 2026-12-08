@@ -12,6 +12,7 @@
 #define DEFAULT_TZ "PST8PDT,M3.2.0,M11.1.0"
 
 // Wi-Fi recovery
+#define UI_FPS 10                // cloud animation; frames are ~panel-only pushes
 #define WIFI_RETRY_MS 30000         // re-kick the station connection this often while it's down
 #define SETUP_AFTER_BOOT_MS 30000   // not online yet since boot: show setup this soon
 #define SETUP_AFTER_MS (5UL * 60 * 1000)  // was online, then lost it: wait longer (router reboots)
@@ -21,6 +22,7 @@
 
 #define FETCH_INTERVAL_MS 15000  // adsb.lol poll period; be polite to the free API
 #define MAX_FLIGHTS 6            // closest N kept per poll
+#define HOLD_MAX_MS 20000        // longest a new flight waits for its route/type before showing anyway
 #define ENRICH_COUNT 3           // route/type lookups only for the flights on screen
 #define MAX_LOOKUPS_PER_POLL 4   // bound adsbdb calls per cycle; the rest wait for the next poll
 #define MIN_ALT_FT 300           // ignore aircraft on or near the ground

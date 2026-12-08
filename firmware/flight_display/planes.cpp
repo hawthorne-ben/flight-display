@@ -162,6 +162,8 @@ static void toScreen(const Xf& t, float mx, float my, float& sx, float& sy) {
   sy = t.cy + x * t.s + y * t.c;
 }
 
+static uint8_t* gAlpha;  // sprite mode: coverage buffer alongside fb (see drawPlane)
+
 static void fill(uint16_t* fb, int16_t w, int16_t h, const Xf& t, const Shape& shape, uint16_t color,
                  uint8_t opacity = 255) {
   static float sx[MAX_POLYS][MAX_PTS], sy[MAX_POLYS][MAX_PTS];
@@ -212,8 +214,13 @@ static void fill(uint16_t* fb, int16_t w, int16_t h, const Xf& t, const Shape& s
       for (int q = 0; q < span * SS; q++) cov[q / SS] += sub[q];
     }
     uint16_t* row = fb + py * w + x0;
-    for (int q = 0; q < span; q++)
-      if (cov[q]) row[q] = blend565(row[q], color, (uint8_t)(cov[q] * opacity / (SS * SS)));
+    uint8_t* arow = gAlpha ? gAlpha + py * w + x0 : nullptr;
+    for (int q = 0; q < span; q++) {
+      if (!cov[q]) continue;
+      uint8_t a = (uint8_t)(cov[q] * opacity / (SS * SS));
+      row[q] = blend565(row[q], color, a);  // over black this is premultiplied colour
+      if (arow) arow[q] = a + arow[q] * (255 - a) / 255;
+    }
   }
 }
 
@@ -309,8 +316,33 @@ static void finHalf(Shape& s, const Airframe& af, int side) {
 
 static uint16_t shade565(uint16_t c, uint8_t keep) { return blend565(0, c, keep); }
 
+void spriteComposite(uint16_t* dst, int16_t dstW, int16_t clipW, int16_t clipH, int16_t x, int16_t y,
+                     const uint16_t* spr, const uint8_t* alpha, int16_t w, int16_t h) {
+  for (int16_t r = 0; r < h; r++) {
+    int16_t dy = y + r;
+    if (dy < 0 || dy >= clipH) continue;
+    for (int16_t c = 0; c < w; c++) {
+      int16_t dx = x + c;
+      uint8_t a = alpha[r * w + c];
+      if (!a || dx < 0 || dx >= clipW) continue;
+      uint16_t& d = dst[dy * dstW + dx];
+      uint16_t s = spr[r * w + c];
+      if (a == 255) {
+        d = s;
+        continue;
+      }
+      uint16_t under = blend565(d, 0, a);  // dst * (1 - a)
+      uint16_t rr = (under >> 11) + (s >> 11), gg = ((under >> 5) & 63) + ((s >> 5) & 63),
+               bb = (under & 31) + (s & 31);
+      d = ((rr > 31 ? 31 : rr) << 11) | ((gg > 63 ? 63 : gg) << 5) | (bb > 31 ? 31 : bb);
+    }
+  }
+}
+
 void drawPlane(uint16_t* fb, int16_t w, int16_t h, float cx, float cy, float size, float trackDeg,
-               PlaneFamily fam, const PlaneStyle& st) {
+               PlaneFamily fam, const PlaneStyle& st, uint8_t* alpha) {
+  struct Reset { ~Reset() { gAlpha = nullptr; } } reset;
+  gAlpha = alpha;
   float a = trackDeg * (float)M_PI / 180.0f;
   Xf t{cx, cy, 0, cosf(a), sinf(a), 0.5f};
 
