@@ -7,6 +7,10 @@
 #include <WiFiClientSecure.h>
 #include <ctype.h>
 
+#include "airlines.h"
+#include "geo.h"
+#include "planes.h"
+#include "seen.h"
 #include "settings.h"
 
 static SemaphoreHandle_t lock;
@@ -25,7 +29,8 @@ static void trimRight(char* s) {
 
 // GET a URL and parse the JSON body. Returns the HTTP status (body parsed only
 // on 200), -1 if the connection failed, -2 if the body wasn't valid JSON.
-static int getJson(const char* url, JsonDocument& doc, const JsonDocument* filter) {
+// retryAfterS, if given, receives the server's Retry-After (seconds, 0 if none).
+static int getJson(const char* url, JsonDocument& doc, const JsonDocument* filter, uint32_t* retryAfterS = nullptr) {
   WiFiClientSecure client;
   client.setInsecure();  // public, read-only data; skip certificate pinning
   HTTPClient http;
@@ -35,7 +40,10 @@ static int getJson(const char* url, JsonDocument& doc, const JsonDocument* filte
   http.setConnectTimeout(8000);
   http.setTimeout(10000);
   if (!http.begin(client, url)) return -1;
+  static const char* hdrs[] = {"Retry-After"};
+  http.collectHeaders(hdrs, 1);
   int code = http.GET();
+  if (retryAfterS) *retryAfterS = code > 0 ? (uint32_t)http.header("Retry-After").toInt() : 0;
   if (code == 200) {
     String body = http.getString();
     DeserializationError err = filter
@@ -52,39 +60,55 @@ static int getJson(const char* url, JsonDocument& doc, const JsonDocument* filte
 
 // ---------------------------------------------------------------- aircraft
 
-static void insertByDistance(Snapshot& s, const Flight& f) {
-  uint8_t i = s.count;
-  while (i > 0 && s.flights[i - 1].distNm > f.distNm) i--;
-  if (i >= MAX_FLIGHTS) return;
-  uint8_t last = s.count < MAX_FLIGHTS ? s.count : MAX_FLIGHTS - 1;
-  for (uint8_t j = last; j > i; j--) s.flights[j] = s.flights[j - 1];
-  s.flights[i] = f;
-  if (s.count < MAX_FLIGHTS) s.count++;
+// Everything near enough this poll, closest first; the pick and the snapshot come from here.
+static Flight* seenNow;  // MAX_TRACKED, PSRAM
+static uint8_t seenCount;
+
+static void insertByDistance(Flight* list, uint8_t& count, uint8_t cap, const Flight& f) {
+  uint8_t i = count;
+  while (i > 0 && list[i - 1].distNm > f.distNm) i--;
+  if (i >= cap) return;
+  uint8_t last = count < cap ? count : cap - 1;
+  for (uint8_t j = last; j > i; j--) list[j] = list[j - 1];
+  list[i] = f;
+  if (count < cap) count++;
 }
 
-// Fills s.flights/count/totalInRange. On failure sets s.error and leaves the
-// flight list in an unspecified state (the caller keeps its previous one).
-static bool fetchAircraft(Snapshot& s) {
+// Same readsb-style JSON from both: adsb.lol is primary, adsb.fi the fallback.
+struct Source {
+  const char* name;
+  const char* fmt;  // lat, lon, radius
+};
+static const Source kSources[] = {
+    {"adsb.lol", "https://api.adsb.lol/v2/point/%.4f/%.4f/%d"},
+    {"adsb.fi", "https://opendata.adsb.fi/api/v3/lat/%.4f/lon/%.4f/dist/%d"},
+};
+
+// Fills seenNow/seenCount and s.totalInRange. On failure sets s.error and
+// returns the HTTP status (or -1/-2, see getJson); the caller keeps its previous list.
+static int fetchAircraft(const Source& src, Snapshot& s, uint32_t& retryAfterS) {
   static JsonDocument filter;
   if (filter.isNull()) {
-    for (const char* k : {"hex", "flight", "r", "t", "alt_baro", "baro_rate", "gs", "track", "dst", "dir"}) {
+    for (const char* k : {"hex", "flight", "r", "t", "alt_baro", "baro_rate", "gs", "track", "dst", "dir", "lat",
+                          "lon", "category", "squawk", "emergency", "dbFlags"}) {
       filter["ac"][0][k] = true;
     }
   }
 
   Settings cfg = settingsGet();  // read per poll so a location change applies without a restart
   char url[112];
-  snprintf(url, sizeof url, "https://api.adsb.lol/v2/point/%.4f/%.4f/%d", cfg.lat, cfg.lon, (int)cfg.radiusNm);
+  snprintf(url, sizeof url, src.fmt, cfg.lat, cfg.lon, (int)cfg.radiusNm);
   JsonDocument doc;
-  int code = getJson(url, doc, &filter);
+  int code = getJson(url, doc, &filter, &retryAfterS);
   if (code != 200) {
-    if (code == -1) snprintf(s.error, sizeof s.error, "can't connect to adsb.lol");
-    else if (code == -2) snprintf(s.error, sizeof s.error, "bad response from adsb.lol");
-    else snprintf(s.error, sizeof s.error, "adsb.lol HTTP %d", code);
-    return false;
+    if (code == -1) snprintf(s.error, sizeof s.error, "can't connect to %s", src.name);
+    else if (code == -2) snprintf(s.error, sizeof s.error, "bad response from %s", src.name);
+    else if (code == 429) snprintf(s.error, sizeof s.error, "%s is rate limiting", src.name);
+    else snprintf(s.error, sizeof s.error, "%s HTTP %d", src.name, code);
+    return code;
   }
 
-  s.count = 0;
+  seenCount = 0;
   s.totalInRange = 0;
   for (JsonObject a : doc["ac"].as<JsonArray>()) {
     JsonVariant alt = a["alt_baro"];
@@ -105,9 +129,21 @@ static bool fetchAircraft(Snapshot& s) {
     f.trackDeg = a["track"] | 0.0f;
     f.distNm = a["dst"].as<float>();
     f.bearingDeg = a["dir"] | 0.0f;
-    insertByDistance(s, f);
+    f.lat = a["lat"] | NAN;
+    f.lon = a["lon"] | NAN;
+    copyStr(f.category, sizeof f.category, a["category"] | "");
+    f.squawk = (uint16_t)atoi(a["squawk"] | "0");
+    const char* em = a["emergency"] | "none";
+    uint8_t flags = a["dbFlags"] | 0;
+    // Emergency/military/interesting straight from the feed; the rest is decided
+    // per poll in classify(), once cached details are filled in.
+    if (f.squawk == 7500 || f.squawk == 7600 || f.squawk == 7700 || (strcmp(em, "none") && *em)) f.notable = Notable::Emergency;
+    else if (flags & 1) f.notable = Notable::Military;
+    else if (flags & 2) f.notable = Notable::Unusual;
+    f.originLat = f.originLon = f.destLat = f.destLon = NAN;
+    insertByDistance(seenNow, seenCount, MAX_TRACKED, f);
   }
-  return true;
+  return 200;
 }
 
 // ---------------------------------------------------------------- routes
@@ -119,6 +155,7 @@ struct RouteEntry {
   char airline[40];
   char origin[5], dest[5];
   char originCity[28], destCity[28];
+  float oLat, oLon, dLat, dLon;  // NAN if unknown
 };
 static RouteEntry routes[ROUTE_CACHE];
 static uint8_t routeNext;
@@ -142,17 +179,9 @@ static void airportCode(JsonObject ap, char* out, size_t n) {
 // day's legs (Southwest especially), so it can return a leg on the other side of
 // the country. Keep a route only if home is near one end, or roughly under the
 // great circle between them (loosely: airways aren't great circles); otherwise treat it as unknown.
-static constexpr float EARTH_NM = 3440.065f, NEAR_END_NM = 60, OFF_PATH_NM = 80;
+static constexpr float NEAR_END_NM = 60, OFF_PATH_NM = 80;
 // Airways wander off the great circle, more so on long legs, so allow 20% of the route length.
 static constexpr float OFF_PATH_FRACTION = 0.2f;
-
-static float rad(double deg) { return (float)(deg * M_PI / 180.0); }
-
-static float distNm(float lat1, float lon1, float lat2, float lon2) {
-  float dLat = lat2 - lat1, dLon = lon2 - lon1;
-  float a = sinf(dLat / 2) * sinf(dLat / 2) + cosf(lat1) * cosf(lat2) * sinf(dLon / 2) * sinf(dLon / 2);
-  return 2 * EARTH_NM * asinf(fminf(1.0f, sqrtf(a)));
-}
 
 static float bearingRad(float lat1, float lon1, float lat2, float lon2) {
   float dLon = lon2 - lon1;
@@ -162,32 +191,49 @@ static float bearingRad(float lat1, float lon1, float lat2, float lon2) {
 static bool routePlausible(JsonObject origin, JsonObject dest) {
   if (origin["latitude"].isNull() || dest["latitude"].isNull()) return true;  // can't tell, trust it
   Settings cfg = settingsGet();
-  float hLat = rad(cfg.lat), hLon = rad(cfg.lon);
-  float oLat = rad(origin["latitude"].as<double>()), oLon = rad(origin["longitude"].as<double>());
-  float dLat = rad(dest["latitude"].as<double>()), dLon = rad(dest["longitude"].as<double>());
-  float toO = distNm(oLat, oLon, hLat, hLon), toD = distNm(dLat, dLon, hLat, hLon);
+  float hLatD = cfg.lat, hLonD = cfg.lon;
+  float oLatD = origin["latitude"].as<float>(), oLonD = origin["longitude"].as<float>();
+  float dLatD = dest["latitude"].as<float>(), dLonD = dest["longitude"].as<float>();
+  float toO = geoDistNm(oLatD, oLonD, hLatD, hLonD), toD = geoDistNm(dLatD, dLonD, hLatD, hLonD);
   if (toO < NEAR_END_NM || toD < NEAR_END_NM) return true;
   // Cross-track distance from home to the origin->dest great circle, and home must lie between them.
-  float route = distNm(oLat, oLon, dLat, dLon);
-  float xt = asinf(sinf(toO / EARTH_NM) *
-                   sinf(bearingRad(oLat, oLon, hLat, hLon) - bearingRad(oLat, oLon, dLat, dLon))) * EARTH_NM;
+  float route = geoDistNm(oLatD, oLonD, dLatD, dLonD);
+  float oLat = geoRad(oLatD), oLon = geoRad(oLonD), hLat = geoRad(hLatD), hLon = geoRad(hLonD);
+  float dLat = geoRad(dLatD), dLon = geoRad(dLonD);
+  float xt = asinf(sinf(toO / GEO_EARTH_NM) *
+                   sinf(bearingRad(oLat, oLon, hLat, hLon) - bearingRad(oLat, oLon, dLat, dLon))) * GEO_EARTH_NM;
   return fabsf(xt) < fmaxf(OFF_PATH_NM, OFF_PATH_FRACTION * route) && toO < route && toD < route;
 }
 
 // nullptr on a network error (try again next poll); otherwise a cache entry,
 // which may record that adsbdb doesn't know the callsign.
+// adsbdb trouble (down, rate limiting): stop asking for a while so polls stay quick.
+static uint32_t lookupPausedUntil;
+static bool lookupsPaused() { return lookupPausedUntil && (int32_t)(millis() - lookupPausedUntil) < 0; }
+static void lookupFailed(int code, uint32_t retryAfterS) {
+  uint32_t ms = retryAfterS ? retryAfterS * 1000 : LOOKUP_PAUSE_MS;
+  if (ms > MAX_BACKOFF_MS) ms = MAX_BACKOFF_MS;
+  lookupPausedUntil = millis() + ms;
+  Serial.printf("adsbdb: %d, pausing lookups %lu s\n", code, (unsigned long)(ms / 1000));
+}
+
 static const RouteEntry* lookupRoute(const char* cs) {
   char url[80];
   snprintf(url, sizeof url, "https://api.adsbdb.com/v0/callsign/%s", cs);
   JsonDocument doc;
-  int code = getJson(url, doc, nullptr);
-  if (code != 200 && code != 404) return nullptr;  // adsbdb answers 404 for unknown callsigns
+  uint32_t retryAfter = 0;
+  int code = getJson(url, doc, nullptr, &retryAfter);
+  if (code != 200 && code != 404) {  // adsbdb answers 404 for unknown callsigns
+    lookupFailed(code, retryAfter);
+    return nullptr;
+  }
 
   RouteEntry& r = routes[routeNext];
   routeNext = (routeNext + 1) % ROUTE_CACHE;
   r = RouteEntry{};
   r.used = true;
   r.at = millis();
+  r.oLat = r.oLon = r.dLat = r.dLon = NAN;
   copyStr(r.callsign, sizeof r.callsign, cs);
 
   JsonObject fr = doc["response"]["flightroute"];
@@ -203,6 +249,10 @@ static const RouteEntry* lookupRoute(const char* cs) {
     airportCode(fr["destination"], r.dest, sizeof r.dest);
     copyStr(r.originCity, sizeof r.originCity, fr["origin"]["municipality"] | "");
     copyStr(r.destCity, sizeof r.destCity, fr["destination"]["municipality"] | "");
+    r.oLat = fr["origin"]["latitude"] | NAN;
+    r.oLon = fr["origin"]["longitude"] | NAN;
+    r.dLat = fr["destination"]["latitude"] | NAN;
+    r.dLon = fr["destination"]["longitude"] | NAN;
   }
   return &r;
 }
@@ -232,8 +282,12 @@ static const TypeEntry* lookupType(const char* hex) {
   char url[80];
   snprintf(url, sizeof url, "https://api.adsbdb.com/v0/aircraft/%s", hex);
   JsonDocument doc;
-  int code = getJson(url, doc, nullptr);
-  if (code != 200 && code != 404) return nullptr;
+  uint32_t retryAfter = 0;
+  int code = getJson(url, doc, nullptr, &retryAfter);
+  if (code != 200 && code != 404) {
+    lookupFailed(code, retryAfter);
+    return nullptr;
+  }
 
   TypeEntry& t = types[typeNext];
   typeNext = (typeNext + 1) % TYPE_CACHE;
@@ -266,6 +320,10 @@ static void applyRoute(Flight& f, const RouteEntry* r) {
   copyStr(f.dest, sizeof f.dest, r->dest);
   copyStr(f.originCity, sizeof f.originCity, r->originCity);
   copyStr(f.destCity, sizeof f.destCity, r->destCity);
+  f.originLat = r->oLat;
+  f.originLon = r->oLon;
+  f.destLat = r->dLat;
+  f.destLon = r->dLon;
 }
 
 static void applyType(Flight& f, const TypeEntry* t) {
@@ -273,14 +331,14 @@ static void applyType(Flight& f, const TypeEntry* t) {
   copyStr(f.typeName, sizeof f.typeName, t->name);
 }
 
-// Fill details from cache; with allowNetwork, also look up misses (bounded).
-// Returns true if anything changed.
-static bool enrich(Snapshot& s, bool allowNetwork) {
+// Fill details for list[0..n) from cache; with allowNetwork, also look up
+// misses (bounded). Returns true if anything changed.
+static bool enrich(Flight* list, uint8_t n, bool allowNetwork) {
   bool changed = false;
   int budget = allowNetwork ? MAX_LOOKUPS_PER_POLL : 0;
-  uint8_t n = s.count < ENRICH_COUNT ? s.count : ENRICH_COUNT;
   for (uint8_t i = 0; i < n; i++) {
-    Flight& f = s.flights[i];
+    Flight& f = list[i];
+    if (lookupsPaused()) budget = 0;
 
     if (f.route == Lookup::Pending) {
       if (!safeKey(f.callsign)) {
@@ -317,6 +375,170 @@ static bool enrich(Snapshot& s, bool allowNetwork) {
   return changed;
 }
 
+// ---------------------------------------------------------------- relevance
+
+static bool isLight(const Flight& f) {
+  if (!strcmp(f.category, "A1") || !strcmp(f.category, "A7")) return true;  // light, rotorcraft
+  if (!*f.typeCode) return f.speedKt < 150;
+  PlaneFamily fam = planeFamily(f.typeCode);
+  return fam == PlaneFamily::LightProp || fam == PlaneFamily::Helicopter;
+}
+
+// "ASA1234" -> "ASA"; empty for tail numbers and anything else.
+static void airlinePrefix(const char* cs, char out[4]) {
+  out[0] = 0;
+  if (strlen(cs) < 4) return;
+  for (int i = 0; i < 3; i++)
+    if (!isalpha((unsigned char)cs[i])) return;
+  if (!isdigit((unsigned char)cs[3])) return;
+  memcpy(out, cs, 3);
+  out[3] = 0;
+}
+
+// Feed flags (emergency, military, interesting) are set at fetch; this adds the rest.
+static Notable classify(const Flight& f) {
+  if (f.notable != Notable::None) return f.notable;
+  if (!strcmp(f.category, "B1") || !strcmp(f.category, "B2") || !strcmp(f.category, "B6") ||
+      !strcmp(f.category, "B7"))
+    return Notable::Unusual;  // glider, balloon, drone, space
+  bool light = isLight(f);
+  if (*f.typeCode && !light && !seenType(f.typeCode)) return Notable::FirstType;
+  char pre[4];
+  airlinePrefix(f.callsign, pre);
+  if (*pre && !seenAirline(pre)) return Notable::RareAirline;
+  if (!strcmp(f.category, "A5")) return Notable::Widebody;
+  if (*f.typeCode) {
+    PlaneFamily fam = planeFamily(f.typeCode);
+    if (fam == PlaneFamily::Widebody || fam == PlaneFamily::Quad) return Notable::Widebody;
+  }
+  return Notable::None;
+}
+
+// 0..1: how much there is to show. Drives dwell time and part of the pick.
+static float interest(const Flight& f) {
+  float v = 0;
+  if (airlineFor(f.callsign)) v += 0.25f;
+  else if (*f.callsign || *f.reg) v += 0.1f;
+  if (f.route == Lookup::Known && *f.origin && *f.dest) v += 0.3f;
+  if (*f.typeCode) v += 0.1f;
+  if (f.type == Lookup::Known) v += 0.05f;
+  if (isLight(f)) return fminf(v, 0.2f);  // a Cessna circling is never the main event
+  return fminf(v + 0.25f, 1.0f);
+}
+
+static uint32_t dwellMs(const Flight& f) { return DWELL_MIN_MS + (uint32_t)((DWELL_MAX_MS - DWELL_MIN_MS) * interest(f)); }
+
+// Higher is better: worth-a-look first, then interest, nearness, low altitude,
+// and heading our way.
+static float score(const Flight& f, float radiusNm) {
+  float v = (float)f.notable * 1000 + interest(f) * 100;
+  v += 40 * fmaxf(0, 1 - f.distNm / radiusNm);
+  v += 10 * fmaxf(0, 1 - f.altFt / 10000.0f);
+  float toward = fabsf(fmodf(f.trackDeg - (f.bearingDeg + 180) + 540, 360) - 180);  // 0 = straight at us
+  if (toward < 45) v += 10;
+  return v;
+}
+
+struct Cooldown {
+  char hex[8];
+  uint32_t until;
+};
+static Cooldown cooldowns[16];
+static uint8_t coolNext;
+
+static bool coolingDown(const char* hex) {
+  for (Cooldown& c : cooldowns)
+    if (*c.hex && !strcmp(c.hex, hex) && (int32_t)(millis() - c.until) < 0) return true;
+  return false;
+}
+
+static void coolDown(const char* hex) {
+  Cooldown& c = cooldowns[coolNext];
+  coolNext = (coolNext + 1) % (sizeof cooldowns / sizeof *cooldowns);
+  copyStr(c.hex, sizeof c.hex, hex);
+  c.until = millis() + COOLDOWN_MS;
+}
+
+// The flight on screen, and why it's there.
+static struct {
+  char hex[8];
+  uint32_t since;
+  Notable reason;  // sticky: a first sighting stays "first" for its whole visit
+} lead;
+
+static void setLead(const Flight* f) {
+  if (*lead.hex && (!f || strcmp(lead.hex, f->hex))) coolDown(lead.hex);
+  if (!f) {
+    lead.hex[0] = 0;
+    return;
+  }
+  if (!strcmp(lead.hex, f->hex)) return;
+  copyStr(lead.hex, sizeof lead.hex, f->hex);
+  lead.since = millis();
+  lead.reason = f->notable;
+  // Remember it, so the same type or airline isn't a "first" again.
+  seenAddType(f->typeCode);
+  char pre[4];
+  airlinePrefix(f->callsign, pre);
+  seenAddAirline(pre);
+  if (f->notable != Notable::None)
+    Serial.printf("pick: %s %s (%s), worth a look (%d): while in range\n", f->hex, f->callsign, f->typeCode, (int)f->notable);
+  else
+    Serial.printf("pick: %s %s (%s) for %lu s\n", f->hex, f->callsign, f->typeCode, (unsigned long)(dwellMs(*f) / 1000));
+}
+
+// Choose what to show from seenNow and build the snapshot: [0] the pick, then
+// the next best.
+static void pick(Snapshot& s) {
+  float radius = fmaxf(1, settingsGet().radiusNm);
+  int cur = -1, best = -1, anyBest = -1;  // best not recently shown; best of the rest regardless
+  float scores[MAX_TRACKED];
+  for (uint8_t i = 0; i < seenCount; i++) {
+    Flight& f = seenNow[i];
+    f.notable = classify(f);
+    if (!strcmp(f.hex, lead.hex)) {
+      cur = i;
+      if (f.notable < lead.reason) f.notable = lead.reason;  // stays a "first" all visit
+      lead.reason = f.notable;                                // and can escalate (squawk 7700)
+    }
+    scores[i] = score(f, radius);
+    if (cur == i) continue;
+    if (anyBest < 0 || scores[i] > scores[anyBest]) anyBest = i;
+    if (f.notable == Notable::None && coolingDown(f.hex)) continue;  // worth-a-look ignores cooldown
+    if (best < 0 || scores[i] > scores[best]) best = i;
+  }
+  // Everything else had a turn recently: rotate through them anyway rather than
+  // sit on one plane. Something is always shown while anything is in range.
+  if (best < 0) best = anyBest;
+
+  int show = cur;
+  if (cur < 0) {
+    show = best;
+  } else if (seenNow[cur].notable != Notable::None) {
+    if (best >= 0 && seenNow[best].notable > seenNow[cur].notable) show = best;  // only something rarer takes over
+  } else if (best >= 0 && seenNow[best].notable != Notable::None) {
+    show = best;  // worth a look: don't wait out the dwell
+  } else if (best >= 0 && millis() - lead.since >= dwellMs(seenNow[cur])) {
+    show = best;  // had its turn; with nothing else around it just stays
+  }
+  setLead(show >= 0 ? &seenNow[show] : nullptr);
+
+  s.count = 0;
+  if (show < 0) return;
+  s.flights[s.count++] = seenNow[show];
+  // The rest by score, for the "also" line and so the likely next pick is already looked up.
+  bool used[MAX_TRACKED] = {};
+  used[show] = true;
+  while (s.count < MAX_FLIGHTS) {
+    int b = -1;
+    for (uint8_t i = 0; i < seenCount; i++)
+      if (!used[i] && (b < 0 || scores[i] > scores[b])) b = i;
+    if (b < 0) break;
+    used[b] = true;
+    s.flights[s.count++] = seenNow[b];
+  }
+}
+
 // ---------------------------------------------------------------- task
 
 static void publish() {
@@ -342,39 +564,107 @@ static void startClock() {
   started = true;
 }
 
-static void fetchTask(void*) {
+static volatile uint32_t heartbeatMs;
+uint32_t flightsHeartbeatMs() { return heartbeatMs; }
+
+// One poll: adsb.lol, falling back to adsb.fi after repeated failures. Returns
+// the delay before the next one: the normal interval, or longer while sources
+// are failing or rate limiting (doubling, or as long as Retry-After asks).
+static uint32_t pollOnce() {
+  static uint8_t failStreak;
+  static uint32_t lastOkMs;
+  uint32_t start = millis();
+
   static Snapshot next;
+  next = Snapshot{};
+  // After FALLBACK_AFTER_FAILS adsb.lol failures in a row, try adsb.fi; once
+  // that works, lead with it for a while before giving adsb.lol another go.
+  static uint8_t primaryFails;
+  static uint32_t fallbackUntil;
+  bool fallbackFirst = fallbackUntil && (int32_t)(millis() - fallbackUntil) < 0;
+  const Source& first = kSources[fallbackFirst ? 1 : 0];
+  const Source& second = kSources[fallbackFirst ? 0 : 1];
+  uint32_t retryAfterS = 0;
+  int code = fetchAircraft(first, next, retryAfterS);
+  const char* from = first.name;
+  if (code == 200) {
+    if (!fallbackFirst) primaryFails = 0;
+  } else {
+    if (!fallbackFirst && primaryFails < 255) primaryFails++;
+    if (fallbackFirst || primaryFails >= FALLBACK_AFTER_FAILS) {
+      char firstError[48];
+      copyStr(firstError, sizeof firstError, next.error);
+      uint32_t ra2 = 0;
+      if (fetchAircraft(second, next, ra2) == 200) {
+        code = 200;
+        from = second.name;
+        retryAfterS = 0;
+        fallbackUntil = fallbackFirst ? 0 : millis() + 10UL * 60 * 1000;
+        if (fallbackFirst) primaryFails = 0;
+      } else {
+        copyStr(next.error, sizeof next.error, firstError);
+      }
+    }
+  }
+
+  if (code == 200) {
+    failStreak = 0;
+    lastOkMs = millis();
+    enrich(seenNow, seenCount, false);  // cached details for everything, so the pick can use them
+    pick(next);
+    next.ok = true;
+    next.updatedMs = millis();
+    work = next;
+    publish();
+    uint8_t n = work.count < ENRICH_COUNT ? work.count : ENRICH_COUNT;
+    if (enrich(work.flights, n, true)) publish();  // then look up the pick and the next ones
+  } else {
+    if (failStreak < 255) failStreak++;
+    work.ok = false;  // keep showing the last good list, flagged...
+    copyStr(work.error, sizeof work.error, next.error);
+    if (work.updatedMs && millis() - work.updatedMs > DROP_STALE_MS) work.count = 0;  // ...until it's too old to mean anything
+    publish();
+    // Online but nothing has worked for a long time: start over (TLS heap, stuck sockets).
+    if (lastOkMs && millis() - lastOkMs > RESTART_AFTER_FAIL_MS) {
+      Serial.println("flights: no data for too long, restarting");
+      delay(100);
+      ESP.restart();
+    }
+  }
+  Serial.printf("poll: %s (%s), %u in range, %u shown, %lu ms\n", work.ok ? "ok" : work.error, from,
+                work.totalInRange, work.count, (unsigned long)(millis() - start));
+
+  uint32_t wait = FETCH_INTERVAL_MS;
+  if (failStreak > 1) wait = FETCH_INTERVAL_MS << (failStreak - 1 < 5 ? failStreak - 1 : 5);
+  if (retryAfterS * 1000 > wait) wait = retryAfterS * 1000;
+  if (wait > MAX_BACKOFF_MS) wait = MAX_BACKOFF_MS;
+  if (!lastOkMs) lastOkMs = start;  // count the restart timer from the first attempt
+  return wait;
+}
+
+static void fetchTask(void*) {
   for (;;) {
+    heartbeatMs = millis();
     if (WiFi.status() != WL_CONNECTED) {
       vTaskDelay(pdMS_TO_TICKS(1000));
       continue;
     }
     startClock();
     uint32_t start = millis();
-
-    next = Snapshot{};
-    if (fetchAircraft(next)) {
-      enrich(next, false);  // cached details only, so the new positions show at once
-      next.ok = true;
-      next.updatedMs = millis();
-      work = next;
-      publish();
-      if (enrich(work, true)) publish();  // then fill in whatever was missing
-    } else {
-      work.ok = false;  // keep showing the last good list, flagged
-      copyStr(work.error, sizeof work.error, next.error);
-      publish();
+    uint32_t wait = pollOnce();
+    heartbeatMs = millis();
+    while (millis() - start < wait) {  // in steps, so the heartbeat shows we're alive while backing off
+      vTaskDelay(pdMS_TO_TICKS(1000));
+      heartbeatMs = millis();
     }
-    Serial.printf("poll: %s, %u in range, %u shown, %lu ms\n", work.ok ? "ok" : work.error,
-                  work.totalInRange, work.count, (unsigned long)(millis() - start));
-
-    uint32_t elapsed = millis() - start;
-    if (elapsed < FETCH_INTERVAL_MS) vTaskDelay(pdMS_TO_TICKS(FETCH_INTERVAL_MS - elapsed));
   }
 }
 
 void flightsBegin() {
   lock = xSemaphoreCreateMutex();
+  seenNow = (Flight*)ps_malloc(MAX_TRACKED * sizeof(Flight));
+  if (!seenNow) seenNow = (Flight*)malloc(MAX_TRACKED * sizeof(Flight));
+  seenBegin();
   // TLS needs a deep stack; core 0 alongside the Wi-Fi stack, leaving loop() on core 1.
   xTaskCreatePinnedToCore(fetchTask, "flights", 16384, nullptr, 1, nullptr, 0);
 }

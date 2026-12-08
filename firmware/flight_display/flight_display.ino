@@ -16,6 +16,7 @@
 #include "flights.h"
 #include "logos.h"
 #include "net.h"
+#include "night.h"
 #include "portal.h"
 #include "settings.h"
 #include "ui.h"
@@ -71,6 +72,8 @@ static uint32_t nextFrameMs, frames, frameMsTotal;
 static uint32_t nextStatusMs = 0;
 static uint32_t buttonDownMs = 0;
 
+static NightLook look{BRIGHT_DAY, 0, false};
+
 static UiStatus readStatus() {
   UiStatus st{};
   st.wifi = netInfo().mode == NetMode::Online;
@@ -78,20 +81,19 @@ static UiStatus readStatus() {
   time_t t = time(nullptr);
   st.timeValid = t > 1700000000;  // NTP has synced
   if (st.timeValid) localtime_r(&t, &st.now);
+  st.warmth = look.warmth;
   return st;
 }
 
-static void updateBrightness(const UiStatus& st) {
-  int level = BRIGHT_DAY;
-  if (st.timeValid) {
-    int h = st.now.tm_hour;
-    bool night = NIGHT_START_HOUR > NIGHT_END_HOUR ? (h >= NIGHT_START_HOUR || h < NIGHT_END_HOUR)
-                                                   : (h >= NIGHT_START_HOUR && h < NIGHT_END_HOUR);
-    if (night) level = BRIGHT_NIGHT;
-  }
-  if (level != lastBrightness) {
-    displaySetBrightness(level);
-    lastBrightness = level;
+// Sun-following backlight and palette; quiet hours lift for a worth-a-look flight.
+static void updateNight(const UiStatus& st) {
+  if (!st.timeValid) return;  // stay at day settings until the clock is known
+  Settings cfg = settingsGet();
+  bool wake = haveSnap && snap.count && snap.flights[0].notable != Notable::None;
+  look = nightLook(time(nullptr), st.now, cfg.lat, cfg.lon, wake);
+  if (look.brightness != lastBrightness) {
+    displaySetBrightness(look.brightness);
+    lastBrightness = look.brightness;
   }
 }
 
@@ -138,6 +140,7 @@ void loop() {
   checkFactoryReset(now);
 
   bool redraw = false;
+  bool wasNotable = haveSnap && snap.count && snap.flights[0].notable != Notable::None;
   if (flightsLatest(latest, snapSeq) && present(now)) redraw = true;
   // A held flight that never resolves still has to appear eventually.
   if (holdingSince && now - holdingSince > HOLD_MAX_MS && present(now)) redraw = true;
@@ -147,18 +150,29 @@ void loop() {
   }
   UiStatus st = readStatus();
   int minute = st.timeValid ? st.now.tm_hour * 60 + st.now.tm_min : -1;
-  if (minute != lastMinute) {
+  bool isNotable = haveSnap && snap.count && snap.flights[0].notable != Notable::None;
+  if (minute != lastMinute || isNotable != wasNotable) {
     lastMinute = minute;
-    updateBrightness(st);
+    updateNight(st);
+    st.warmth = look.warmth;
     redraw = true;  // clock, and the stale-data dot
   }
 
+  // The flight task is alive and backing off in 1 s steps; silence while online means it's stuck.
+  uint32_t beat = flightsHeartbeatMs();
+  if (netInfo().mode == NetMode::Online && beat && (int32_t)(now - beat) > (int32_t)TASK_STALL_MS) {
+    Serial.println("flight task stalled, restarting");
+    delay(100);
+    ESP.restart();
+  }
+
   // Content changes push the whole screen; between them the clouds tick at
-  // UI_FPS, pushing only the panel. The setup screen doesn't animate.
+  // UI_FPS, pushing only the panel. The setup screen doesn't animate, and
+  // nothing moves during quiet hours.
   NetInfo n = netInfo();
   if (n.mode == NetMode::Setup) {
     if (redraw) uiRenderSetup(n, st);
-  } else if (redraw || (int32_t)(now - nextFrameMs) >= 0) {
+  } else if (redraw || (!look.quiet && (int32_t)(now - nextFrameMs) >= 0)) {
     nextFrameMs = now + 1000 / UI_FPS;
     uint32_t t0 = millis();
     uiRender(haveSnap ? &snap : nullptr, st, redraw);

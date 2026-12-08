@@ -9,6 +9,18 @@
 
 enum class Lookup : uint8_t { Pending, Known, Unknown };
 
+// "Worth a look" reasons, lowest to highest priority. Any of them keeps a
+// flight on screen for as long as it's in range; a higher one takes over.
+enum class Notable : uint8_t {
+  None,
+  Widebody,     // A330/A350/767/777/787/747/A380, or ADS-B category "heavy"
+  RareAirline,  // airline callsign this display hasn't shown before
+  FirstType,    // aircraft type this display hasn't shown before (not light GA)
+  Unusual,      // gliders, balloons, drones; or flagged interesting by adsb.lol
+  Military,
+  Emergency,    // squawk 7500/7600/7700 or an emergency status
+};
+
 struct Flight {
   char hex[8];        // ICAO 24-bit address, lowercase hex; "~" prefix = not a real ICAO address (TIS-B)
   char callsign[9];   // e.g. "DAL1", may be empty
@@ -20,18 +32,23 @@ struct Flight {
   float trackDeg;     // direction of travel
   float distNm;       // from home
   float bearingDeg;   // from home to aircraft, 0 = north
+  float lat, lon;     // aircraft position (NAN if unknown)
+  char category[3];   // ADS-B emitter category, "A3" = large, "A5" = heavy, "A1" = light
+  uint16_t squawk;    // transponder code as written (7700 = 7700), 0 if none
+  Notable notable;
 
   Lookup route;
   char airline[40];
   char origin[5], dest[5];  // IATA, or ICAO when there is no IATA code
   char originCity[28], destCity[28];
+  float originLat, originLon, destLat, destLon;  // NAN if unknown
 
   Lookup type;
   char typeName[48];  // "Embraer EMB-175 LR"
 };
 
 struct Snapshot {
-  Flight flights[MAX_FLIGHTS];  // sorted closest first
+  Flight flights[MAX_FLIGHTS];  // [0] is the one to show, the rest by relevance
   uint8_t count;
   uint16_t totalInRange;        // airborne aircraft in the circle, may exceed count
   bool ok;                      // last poll succeeded
@@ -40,5 +57,7 @@ struct Snapshot {
 };
 
 void flightsBegin();
+// millis() of the flight task's last completed poll attempt (success or not), 0 before the first.
+uint32_t flightsHeartbeatMs();
 // Copies the newest snapshot into `out` if it differs from `seenSeq`.
 bool flightsLatest(Snapshot& out, uint32_t& seenSeq);

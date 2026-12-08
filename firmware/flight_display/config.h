@@ -1,7 +1,7 @@
 // Behaviour knobs that aren't secret and aren't board-specific.
 #pragma once
 
-#define FW_VERSION "0.2.0"
+#define FW_VERSION "0.3.0"
 #define HOSTNAME "flightdisplay"  // -> http://flightdisplay.local
 
 // First-boot defaults when NVS is empty and there's no secrets.h: downtown Seattle.
@@ -21,20 +21,45 @@
 #define FACTORY_RESET_HOLD_MS 10000
 
 #define FETCH_INTERVAL_MS 15000  // adsb.lol poll period; be polite to the free API
-#define MAX_FLIGHTS 6            // closest N kept per poll
+#define MAX_FLIGHTS 6            // shown flight + best others, per snapshot
+#define MAX_TRACKED 40           // aircraft considered per poll (closest first)
 #define HOLD_MAX_MS 20000        // longest a new flight waits for its route/type before showing anyway
 #define ENRICH_COUNT 3           // route/type lookups only for the flights on screen
 #define MAX_LOOKUPS_PER_POLL 4   // bound adsbdb calls per cycle; the rest wait for the next poll
 #define MIN_ALT_FT 300           // ignore aircraft on or near the ground
 #define STALE_AFTER_MS 90000     // header dot turns amber when data is older than this
+#define DROP_STALE_MS (5UL * 60 * 1000)  // stop showing a flight when data is older than this
+
+// Relevance (PRD 4.3). Each pick stays for a dwell between these, scaled by how
+// much there is to say about it (airline, route, type, size): an unidentified
+// light aircraft gets the minimum, a fully known airliner close to the maximum.
+// Dwell only matters when there's something else to switch to; a lone plane stays.
+// "Worth a look" flights (flights.h Notable) stay for as long as they're in range.
+#define DWELL_MIN_MS 60000
+#define DWELL_MAX_MS (5UL * 60 * 1000)
+#define COOLDOWN_MS (10UL * 60 * 1000)  // once rotated off, others go first for this long
+
+// Resilience
+#define FALLBACK_AFTER_FAILS 2           // adsb.lol failures in a row before also trying adsb.fi
+#define MAX_BACKOFF_MS (5UL * 60 * 1000) // polling slows down to this on repeated failures / 429s
+#define LOOKUP_PAUSE_MS 60000            // adsbdb failing: skip route/type lookups for this long
+#define RESTART_AFTER_FAIL_MS (20UL * 60 * 1000)  // online but no data this long: reboot
+#define TASK_STALL_MS (5UL * 60 * 1000)  // flight task silent this long while online: reboot
 
 #define ROUTE_CACHE 24
 #define TYPE_CACHE 24
 #define ROUTE_TTL_MS (6UL * 3600 * 1000)    // callsign -> route
 #define UNKNOWN_TTL_MS (1UL * 3600 * 1000)  // re-ask about unknown callsigns/airframes after this
 
-// Backlight (0-255). Night = [NIGHT_START_HOUR, NIGHT_END_HOUR) local time.
+// Night (PRD 4.4). Brightness and palette follow the sun at the configured
+// location: full day above SUN_DAY_DEG elevation, night (dim, warm) below
+// SUN_NIGHT_DEG (civil dusk), eased between. Quiet hours dim further and stop
+// the cloud animation; a "worth a look" flight lifts it back to night level.
 #define BRIGHT_DAY 255
 #define BRIGHT_NIGHT 40
-#define NIGHT_START_HOUR 22
-#define NIGHT_END_HOUR 7
+#define SUN_DAY_DEG 6.0f
+#define SUN_NIGHT_DEG -6.0f
+#define NIGHT_WARMTH 1.0f        // 0 = no shift, 1 = full warm palette at night
+#define QUIET_START_HOUR 23      // local time; set equal to QUIET_END_HOUR to disable
+#define QUIET_END_HOUR 6
+#define BRIGHT_QUIET 8           // 0 = backlight off during quiet hours

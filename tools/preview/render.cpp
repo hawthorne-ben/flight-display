@@ -7,6 +7,7 @@
 #include "logos.h"
 #include "settings.h"
 #include "ui.h"
+#include <math.h>
 #include <stdio.h>
 
 Settings settingsGet() {
@@ -38,8 +39,34 @@ struct Spec {
   const char *airline, *o, *oc, *d, *dc;  // o == nullptr: route unknown; o == "" : implausible (airline only)
 };
 
+// Airports the samples use, so the progress line has real geometry.
+struct Airport {
+  const char* code;
+  float lat, lon;
+};
+static const Airport kAirports[] = {
+    {"SEA", 47.4490f, -122.3093f}, {"LAX", 33.9425f, -118.4081f}, {"ICN", 37.4602f, 126.4407f},
+    {"PDX", 45.5887f, -122.5975f}, {"SFO", 37.6190f, -122.3750f}, {"DXB", 25.2532f, 55.3657f},
+    {"FRA", 50.0333f, 8.5706f},    {"BOS", 42.3656f, -71.0096f},  {"NRT", 35.7720f, 140.3929f},
+    {"ATL", 33.6407f, -84.4277f},  {"LHR", 51.4700f, -0.4543f},
+};
+static bool airport(const char* code, float& lat, float& lon) {
+  for (const Airport& a : kAirports)
+    if (code && !strcmp(a.code, code)) {
+      lat = a.lat;
+      lon = a.lon;
+      return true;
+    }
+  return false;
+}
+
 static Flight make(const Spec& s) {
   Flight f{};
+  f.lat = f.lon = f.originLat = f.originLon = f.destLat = f.destLon = NAN;
+  // Place the aircraft at its distance and bearing from a home on Capitol Hill-ish Seattle.
+  const float homeLat = 47.62f, homeLon = -122.32f, b = s.bearing * (float)M_PI / 180;
+  f.lat = homeLat + s.dist / 60 * cosf(b);
+  f.lon = homeLon + s.dist / 60 * sinf(b) / cosf(homeLat * (float)M_PI / 180);
   strcpy(f.hex, "a1d0a3");
   strcpy(f.callsign, s.cs);
   strcpy(f.reg, s.reg);
@@ -65,6 +92,8 @@ static Flight make(const Spec& s) {
     strcpy(f.originCity, s.oc);
     strcpy(f.dest, s.d);
     strcpy(f.destCity, s.dc);
+    if (*s.o && (!airport(s.o, f.originLat, f.originLon) || !airport(s.d, f.destLat, f.destLon)))
+      f.originLat = f.destLat = NAN;
   }
   return f;
 }
@@ -108,6 +137,10 @@ int main(int argc, char** argv) {
   st.timeValid = true;
   st.now.tm_hour = 17;
   st.now.tm_min = 42;
+  st.now.tm_year = 126;
+  st.now.tm_mon = 11;
+  st.now.tm_mday = 8;
+  st.now.tm_isdst = -1;
   st.nowMs = 1000;
 
   // South-flow arrivals into SEA pass overhead heading ~160, descending.
@@ -166,6 +199,40 @@ int main(int argc, char** argv) {
     Snapshot s = one({"", "", "", nullptr, 1800, 0, 95, 2.2f, 200, 330, nullptr, nullptr, nullptr, nullptr, nullptr}, 1);
     strcpy(s.flights[0].hex, "~2b0d9a");
     render("17_unidentified", s, st);
+  }
+  {  // Worth a look: first time this type has been on the display
+    Snapshot s = one({"BAW49", "G-XLEA", "A388", "Airbus A380-841", 6200, -900, 215, 2.4f, 330, 162,
+                      "British Airways", "LHR", "London", "SEA", "Seattle"}, 1);
+    s.flights[0].notable = Notable::FirstType;
+    render("18_first_type", s, st);
+  }
+  {
+    Snapshot s = one({"ASA331", "N915AK", "B39M", "Boeing 737 MAX 9", 4200, -900, 182, 1.8f, 305, 162,
+                      "Alaska Airlines", "LAX", "Los Angeles", "SEA", "Seattle"}, 1);
+    s.flights[0].notable = Notable::Emergency;
+    s.flights[0].squawk = 7700;
+    render("19_emergency", s, st);
+  }
+  {
+    Snapshot s = one({"RCH431", "05-5141", "C17", "Boeing C-17A Globemaster III", 8000, 0, 260, 3.3f, 100, 200,
+                      nullptr, nullptr, nullptr, nullptr, nullptr}, 1);
+    s.flights[0].notable = Notable::Military;
+    render("20_military", s, st);
+  }
+  // 21_quiet_skies retired: something is always shown while anything is in range.
+  {  // After dusk: warm palette (the backlight also dims, not shown here)
+    UiStatus night = st;
+    night.now.tm_hour = 21;
+    night.warmth = 1;
+    render("22_night_warm", one({"DAL197", "N510DN", "A359", "Airbus A350-941", 5600, -1100, 205, 3.1f, 20, 160,
+                                 "Delta Air Lines", "ICN", "Seoul", "SEA", "Seattle"}, 1), night);
+  }
+  {
+    Snapshot s{};
+    s.ok = false;
+    s.updatedMs = 1000;
+    strcpy(s.error, "adsb.lol is rate limiting");
+    render("23_cant_reach", s, st);
   }
   UiStatus off = st;
   off.wifi = false;

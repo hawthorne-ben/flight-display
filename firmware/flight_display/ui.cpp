@@ -9,6 +9,7 @@
 #include "board.h"
 #include "config.h"
 #include "display.h"
+#include "geo.h"
 #include "logos.h"
 #include "planes.h"
 #include "qrcode.h"
@@ -145,16 +146,6 @@ static const char* compass(float deg) {
 }
 
 // ---------------------------------------------------------------- shapes
-
-// Filled arrowhead centred on (cx, cy) pointing at `deg` (0 = up/north, clockwise).
-static void drawPointer(int16_t cx, int16_t cy, int16_t r, float deg, uint16_t color) {
-  float a = deg * (float)M_PI / 180.0f;
-  auto px = [&](float ang, float rad) { return (int16_t)lroundf(cx + rad * sinf(ang)); };
-  auto py = [&](float ang, float rad) { return (int16_t)lroundf(cy - rad * cosf(ang)); };
-  float wing = 2.5f;
-  c->fillTriangle(px(a, r), py(a, r), px(a + wing, r), py(a + wing, r), px(a, -r * 0.35f), py(a, -r * 0.35f), color);
-  c->fillTriangle(px(a, r), py(a, r), px(a - wing, r), py(a - wing, r), px(a, -r * 0.35f), py(a, -r * 0.35f), color);
-}
 
 // Thin horizontal arrow from x, vertically centred on midY. Returns x past the head.
 static int16_t drawArrow(int16_t x, int16_t midY, int16_t len, uint16_t color, int16_t head = 7) {
@@ -296,7 +287,57 @@ static void drawIdentity(const Flight& f, const Brand& b) {
 }
 
 // "Los Angeles -> Seattle" in the largest size that fits; airport codes under it.
-static void drawRouteBlock(const Flight& f, const Brand& b) {
+static void formatClock(const struct tm& t, char* out, size_t n) {
+  int h = t.tm_hour % 12;
+  snprintf(out, n, "%d:%02d %s", h ? h : 12, t.tm_min, t.tm_hour < 12 ? "AM" : "PM");
+}
+
+// Flight progress under the city names: origin code, a line flown in the
+// brand colour with the aircraft's position on it, destination code; and
+// below, when it lands. False if there isn't enough to place it.
+static bool drawProgress(const Flight& f, const Brand& b, const UiStatus& st) {
+  if (isnan(f.lat) || isnan(f.originLat) || isnan(f.destLat)) return false;
+  float flown = geoDistNm(f.originLat, f.originLon, f.lat, f.lon);
+  float left = geoDistNm(f.lat, f.lon, f.destLat, f.destLon);
+  if (flown + left < 1) return false;
+  float p = flown / (flown + left);
+
+  constexpr int16_t y = 142, lineY = y - 6;
+  int16_t x0 = drawText(COL_X, y, &Mono16, MUTED, f.origin) + 8;
+  int16_t x1 = RIGHT - textWidth(&Mono16, f.dest) - 8;
+  drawText(x1 + 8, y, &Mono16, MUTED, f.dest);
+  int16_t px = x0 + (int16_t)lroundf((x1 - x0) * p);
+  for (int16_t x = px; x < x1; x += 4) c->drawFastHLine(x, lineY, 2, MUTED);  // to go: dotted
+  c->fillRect(x0, lineY - 1, px - x0, 3, b.accent);                            // flown: solid
+  c->fillCircle(x0, lineY, 3, b.accent);
+  c->drawCircle(x1, lineY, 3, MUTED);
+  c->drawCircle(px, lineY, 4, BG);    // the aircraft: same size as the end dots, white
+  c->fillCircle(px, lineY, 3, TEXT);
+
+  // Remaining time at current ground speed; a little optimistic early in a long
+  // flight, close on approach, which is when it matters.
+  if (f.speedKt < 60) return true;
+  int mins = (int)lroundf(left / f.speedKt * 60);
+  char dur[16], line[40];
+  if (mins < 1) snprintf(dur, sizeof dur, "landing");
+  else if (mins < 60) snprintf(dur, sizeof dur, "%d min", mins);
+  else snprintf(dur, sizeof dur, "%dh %02dm", mins / 60, mins % 60);
+  if (st.timeValid && mins >= 1) {
+    time_t eta = mktime((struct tm*)&st.now) + mins * 60;
+    struct tm et;
+    localtime_r(&eta, &et);
+    char clock[12];
+    formatClock(et, clock, sizeof clock);
+    snprintf(line, sizeof line, "lands %s " AA_DOT " %s", clock, dur);
+  } else {
+    snprintf(line, sizeof line, mins < 1 ? "%s" : "%s to go", dur);
+  }
+  drawText(COL_X, 162, &Mono12, TEXT, line);
+  return true;
+}
+
+// Returns true if the progress line (and its "lands" row) was drawn.
+static bool drawRouteBlock(const Flight& f, const Brand& b, const UiStatus& st) {
   constexpr int16_t y = 116;
   if (f.route == Lookup::Known && *f.origin && *f.dest) {
     const char* from = *f.originCity ? f.originCity : f.origin;
@@ -323,21 +364,137 @@ static void drawRouteBlock(const Flight& f, const Brand& b) {
     x = drawArrow(x + gap, y - font->capHeight / 2 - 1, arrow, b.accent);
     drawFitted(x + gap, y, font, TEXT, to, wTo);
 
+    if (drawProgress(f, b, st)) return true;
     x = drawText(COL_X, 142, &Mono16, MUTED, f.origin);
     x = drawArrow(x + 6, 142 - 6, 16, MUTED, 5);
     drawText(x + 6, 142, &Mono16, MUTED, f.dest);
   } else if (f.route != Lookup::Pending) {
     drawText(COL_X, 142, &SerifReg18, MUTED, "Route not listed");
   }  // Pending: leave blank rather than flash "unknown" for a second
+  return false;
 }
 
-// Which way, and how far: a small compass whose needle points from you toward
-// the aircraft, mirroring the dot on the big ring.
-static void drawBearingGlyph(int16_t cx, int16_t cy, float deg, uint16_t accent) {
-  constexpr int16_t r = 11;
-  c->drawCircle(cx, cy, r, MUTED);
-  c->drawFastVLine(cx, cy - r - 3, 3, MUTED);  // north tick
-  drawPointer(cx, cy, r - 3, deg, accent);
+// ---------------------------------------------------------------- worth a look
+
+static constexpr uint16_t EMERGENCY = rgb(235, 64, 52);
+
+static uint16_t notableColor(const Flight& f, const Brand& b) {
+  return f.notable == Notable::Emergency ? EMERGENCY : b.accent;
+}
+
+// Plain names for the "first seen" badge, so it says 777-300ER rather than B77W.
+// Mostly widebodies and less common jets: the everyday types never trigger it
+// (seen.cpp). Short enough to fit the badge; unknown codes fall back to "NEW TYPE".
+static const char* friendlyType(const char* code) {
+  static const char* const map[][2] = {
+      {"A332", "A330-200"},   {"A333", "A330-300"},   {"A337", "BELUGA XL"},  {"A338", "A330-800"},
+      {"A339", "A330-900"},   {"A342", "A340-200"},   {"A343", "A340-300"},   {"A345", "A340-500"},
+      {"A346", "A340-600"},   {"A359", "A350-900"},   {"A35K", "A350-1000"},  {"A388", "A380"},
+      {"A306", "A300"},       {"A310", "A310"},       {"A318", "A318"},       {"B741", "747-100"},
+      {"B742", "747-200"},    {"B743", "747-300"},    {"B744", "747-400"},    {"B748", "747-8"},
+      {"BLCF", "DREAMLIFTER"}, {"B762", "767-200"},   {"B763", "767-300"},    {"B764", "767-400"},
+      {"B772", "777-200"},    {"B77L", "777-200LR"},  {"B773", "777-300"},    {"B77W", "777-300ER"},
+      {"B778", "777-8"},      {"B779", "777-9"},      {"B788", "787-8"},      {"B789", "787-9"},
+      {"B78X", "787-10"},     {"B732", "737-200"},    {"B733", "737-300"},    {"B734", "737-400"},
+      {"B735", "737-500"},    {"B736", "737-600"},    {"B37M", "737 MAX 7"},  {"B722", "727"},
+      {"B701", "707"},        {"MD11", "MD-11"},      {"DC10", "DC-10"},      {"MD80", "MD-80"},
+      {"MD82", "MD-82"},      {"MD83", "MD-83"},      {"MD88", "MD-88"},      {"MD90", "MD-90"},
+      {"A124", "AN-124"},     {"A225", "AN-225"},     {"C5M", "C-5 GALAXY"},  {"C17", "C-17"},
+      {"C130", "C-130"},      {"C30J", "C-130J"},     {"K35R", "KC-135"},     {"KC46", "KC-46"},
+      {"P8", "P-8 POSEIDON"}, {"E3TF", "E-3 AWACS"},  {"CONC", "CONCORDE"},   {"A400", "A400M"},
+      {"IL76", "IL-76"},      {"B52", "B-52"},        {"DC3", "DC-3"},        {"DC6", "DC-6"},
+      {"CL2T", "CL-415"},     {"DHC6", "TWIN OTTER"}, {"E135", "ERJ-135"},    {"E145", "ERJ-145"},
+      {"SW4", "METROLINER"},  {"SB20", "SAAB 2000"},  {"SF34", "SAAB 340"},   {"F100", "FOKKER 100"},
+      {"BA46", "BAE 146"},    {"RJ85", "AVRO RJ85"},  {"SU95", "SUPERJET"},   {"C919", "C919"},
+  };
+  for (auto& m : map)
+    if (!strcmp(m[0], code)) return m[1];
+  return nullptr;
+}
+
+static void notableLabel(const Flight& f, char* out, size_t n) {
+  switch (f.notable) {
+    case Notable::Emergency:
+      if (f.squawk == 7600) snprintf(out, n, "RADIO FAILURE " AA_DOT " 7600");
+      else if (f.squawk == 7500) snprintf(out, n, "SQUAWK 7500");
+      else snprintf(out, n, "EMERGENCY%s", f.squawk == 7700 ? " " AA_DOT " 7700" : "");
+      break;
+    case Notable::Military: snprintf(out, n, "MILITARY"); break;
+    case Notable::Unusual: snprintf(out, n, "RARE SIGHT"); break;
+    case Notable::FirstType:
+      if (const char* name = friendlyType(f.typeCode)) snprintf(out, n, "FIRST %s SEEN HERE", name);
+      else snprintf(out, n, "NEW TYPE");
+      break;
+    case Notable::RareAirline: snprintf(out, n, "RARE VISITOR"); break;
+    case Notable::Widebody: snprintf(out, n, "WIDEBODY"); break;
+    default: out[0] = 0;
+  }
+}
+
+// A small filled tag under the airline name.
+static void drawBadge(const Flight& f, const Brand& b) {
+  char label[32];
+  notableLabel(f, label, sizeof label);
+  if (!*label) return;
+  constexpr int16_t y = 66, h = 18, padX = 7;
+  int16_t w = textWidth(&Mono12, label) + 2 * padX;
+  c->fillRoundRect(COL_X, y, w, h, 4, notableColor(f, b));
+  drawText(COL_X + padX, y + (h + Mono12.capHeight) / 2, &Mono12, BG, label);
+}
+
+// Soft accent glow around the screen edge: the one time it asks to be looked at.
+static void drawGlow(uint16_t color) {
+  uint16_t* fb = c->getBuffer();
+  static const uint8_t alpha[] = {200, 110, 50, 18};
+  for (int i = 0; i < 4; i++) {
+    for (int16_t x = i; x < SCREEN_W - i; x++) {
+      fb[i * SCREEN_W + x] = blend565(fb[i * SCREEN_W + x], color, alpha[i]);
+      fb[(SCREEN_H - 1 - i) * SCREEN_W + x] = blend565(fb[(SCREEN_H - 1 - i) * SCREEN_W + x], color, alpha[i]);
+    }
+    for (int16_t y = i + 1; y < SCREEN_H - 1 - i; y++) {
+      fb[y * SCREEN_W + i] = blend565(fb[y * SCREEN_W + i], color, alpha[i]);
+      fb[y * SCREEN_W + SCREEN_W - 1 - i] = blend565(fb[y * SCREEN_W + SCREEN_W - 1 - i], color, alpha[i]);
+    }
+  }
+}
+
+// ---------------------------------------------------------------- night tint
+
+// Warm shift for night: green eased down slightly, blue more, like a 2700K lamp. Applied to each
+// region right before it's pushed (every pushed region is freshly drawn).
+static uint8_t tintG[64], tintB[32];
+static float tintFor = -1;
+
+static void tintRect(int16_t x, int16_t y, int16_t w, int16_t h, float warmth) {
+  if (warmth <= 0.01f) return;
+  if (warmth != tintFor) {
+    tintFor = warmth;
+    for (int i = 0; i < 64; i++) tintG[i] = (uint8_t)lroundf(i * (1 - 0.08f * warmth));
+    for (int i = 0; i < 32; i++) tintB[i] = (uint8_t)lroundf(i * (1 - 0.28f * warmth));
+  }
+  uint16_t* fb = c->getBuffer();
+  for (int16_t r = y; r < y + h; r++) {
+    uint16_t* p = fb + r * SCREEN_W + x;
+    for (int16_t i = 0; i < w; i++) {
+      uint16_t v = p[i];
+      p[i] = (v & 0xF800) | (tintG[(v >> 5) & 63] << 5) | tintB[v & 31];
+    }
+  }
+}
+
+// Which way: a thin arrow like the route arrow, pointing from you toward the
+// aircraft (0 = up/north), centred on cx, cy.
+static void drawDirArrow(int16_t cx, int16_t cy, int16_t len, float deg, uint16_t color) {
+  float a = deg * (float)M_PI / 180.0f, dx = sinf(a), dy = -cosf(a);
+  float half = len / 2.0f, head = 6, wing = 4.5f;
+  float tx = cx + dx * half, ty = cy + dy * half;   // tip
+  float bx = cx - dx * half, by = cy - dy * half;   // tail
+  float hx = tx - dx * head, hy = ty - dy * head;   // base of the head
+  for (int o = 0; o < 2; o++)  // 2 px shaft
+    c->drawLine(lroundf(bx - dy * o * 0.5f), lroundf(by + dx * o * 0.5f), lroundf(hx - dy * o * 0.5f),
+                lroundf(hy + dx * o * 0.5f), color);
+  c->fillTriangle(lroundf(tx), lroundf(ty), lroundf(hx - dy * wing), lroundf(hy + dx * wing), lroundf(hx + dy * wing),
+                  lroundf(hy - dx * wing), color);
 }
 
 static void drawStats(const Flight& f, const Brand& b) {
@@ -354,12 +511,12 @@ static void drawStats(const Flight& f, const Brand& b) {
   x = drawText(col2, y1, &Mono16, TEXT, buf);
   drawText(x + 4, y1, &Mono12, MUTED, "kt");
 
-  // Distance and direction as one line: (glyph) 1.8 nm away NW
-  drawBearingGlyph(COL_X + 11, y2 - 6, f.bearingDeg, b.accent);
+  // Distance and direction as one line: 1.8 nm away NW, then an arrow that way
   snprintf(buf, sizeof buf, "%.1f", f.distNm);
-  x = drawText(COL_X + 30, y2, &Mono16, TEXT, buf);
+  x = drawText(COL_X, y2, &Mono16, TEXT, buf);
   x = drawText(x + 4, y2, &Mono12, MUTED, "nm away");
-  drawText(x + 8, y2, &Mono16, TEXT, compass(f.bearingDeg));
+  x = drawText(x + 8, y2, &Mono16, TEXT, compass(f.bearingDeg));
+  drawDirArrow(x + 16, y2 - 6, 18, f.bearingDeg, b.accent);
 }
 
 static void drawOthers(const Snapshot& s) {
@@ -455,7 +612,7 @@ static void renderColumn(const Snapshot* s, const UiStatus& st) {
   if (!s) {
     // drawn by the loader every frame
   } else if (s->count == 0) {
-    if (!s->ok && s->updatedMs == 0) {
+    if (!s->ok) {
       drawMessage("Can't reach flight data", s->error);
     } else {
       snprintf(detail, sizeof detail, "Nothing within %d nm", (int)settingsGet().radiusNm);
@@ -465,13 +622,17 @@ static void renderColumn(const Snapshot* s, const UiStatus& st) {
     const Flight& f = s->flights[0];
     Brand b = brandFor(f);
     drawIdentity(f, b);
-    drawRouteBlock(f, b);
+    drawBadge(f, b);
+    bool progress = drawRouteBlock(f, b, st);
     const char* type = f.type == Lookup::Known && *f.typeName ? f.typeName : "";
     bool hasRoute = f.route == Lookup::Known && *f.origin && *f.dest;
+    // With the progress row, the type and divider sit lower so the type has
+    // equal room above and below.
+    int16_t typeY = progress ? 190 : 182, dividerY = progress ? 208 : 202;
     // No route (private flights, mostly): the airframe takes the headline slot.
-    if (*type && hasRoute) drawFitted(COL_X, 182, &SerifReg22, TEXT, type, COL_W);
+    if (*type && hasRoute) drawFitted(COL_X, typeY, &SerifReg22, TEXT, type, COL_W);
     else if (*type) drawFitted(COL_X, 108, &SerifSemi22, TEXT, type, COL_W);
-    c->drawFastHLine(COL_X, 202, COL_W, DIVIDER);
+    c->drawFastHLine(COL_X, dividerY, COL_W, DIVIDER);
     drawStats(f, b);
     drawOthers(*s);
   }
@@ -487,11 +648,19 @@ void uiRender(const Snapshot* s, const UiStatus& st, bool full) {
     drawLoaderText(st, st.wifi ? "Looking up" : "Connecting", st.wifi ? "Checking the sky" : joining);
   }
 
+  if (s && s->count && s->flights[0].notable != Notable::None)
+    drawGlow(notableColor(s->flights[0], brandFor(s->flights[0])));
+
   if (full) {
+    tintRect(0, 0, SCREEN_W, SCREEN_H, st.warmth);
     displayPush(c->getBuffer());
   } else {
+    tintRect(0, 0, PANEL_W, SCREEN_H, st.warmth);
     displayPushRect(c->getBuffer(), 0, 0, PANEL_W, SCREEN_H);  // clouds, plane
-    if (!s) displayPushRect(c->getBuffer(), COL_X, LOADER_Y, COL_W, LOADER_H);  // dots and pips
+    if (!s) {
+      tintRect(COL_X, LOADER_Y, COL_W, LOADER_H, st.warmth);
+      displayPushRect(c->getBuffer(), COL_X, LOADER_Y, COL_W, LOADER_H);  // dots and pips
+    }
   }
 }
 

@@ -1,0 +1,17 @@
+// Night behaviour (PRD 4.4): backlight and palette follow the sun at the
+// configured location, plus optional quiet hours. Pure functions, no hardware.
+#pragma once
+#include <time.h>
+#include <stdint.h>
+
+// Sun elevation above the horizon in degrees (NOAA low-precision formulas, ~0.5 deg).
+float sunElevationDeg(time_t utc, double lat, double lon);
+
+struct NightLook {
+  uint8_t brightness;  // backlight 0-255
+  float warmth;        // 0 = daytime palette, 1 = full warm shift
+  bool quiet;          // quiet hours: hold the animation still
+};
+
+// `local` is local time (for quiet hours); `wake` lifts quiet hours (something worth a look).
+NightLook nightLook(time_t utc, const struct tm& local, double lat, double lon, bool wake);

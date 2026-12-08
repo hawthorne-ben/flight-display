@@ -11,6 +11,7 @@ struct UiStatus {
   bool timeValid;
   struct tm now;     // local time, valid when timeValid
   uint32_t nowMs;
+  float warmth;      // 0 = day palette, 1 = full night warm shift
 };
 
 bool uiBegin();
