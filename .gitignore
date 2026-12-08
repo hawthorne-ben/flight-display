@@ -1,0 +1,6 @@
+build/
+secrets.h
+.DS_Store
+tools/preview/out/
+assets/fs/
+assets/logos/src/

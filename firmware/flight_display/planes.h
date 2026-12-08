@@ -1,0 +1,37 @@
+// Top-down aircraft silhouettes, drawn as antialiased vector shapes so they can
+// rotate to the aircraft's track and scale to any panel. One parametric airframe
+// per family (narrowbody, widebody, quad, regional, rear-engine, turboprop, GA,
+// helicopter), picked from the ICAO type designator.
+#pragma once
+#include <stdint.h>
+
+enum class PlaneFamily : uint8_t {
+  Narrowbody, Widebody, Quad, Regional, RearJet, Turboprop, LightProp, Helicopter
+};
+
+PlaneFamily planeFamily(const char* typeCode);
+
+struct PlaneStyle {
+  uint16_t body;       // fuselage
+  uint16_t wing;       // wings and tailplane, a shade darker than the body
+  uint16_t detail;     // engine nacelles, flap lines, rotor disc
+  uint16_t dark;       // intakes, cockpit windows
+  uint16_t highlight;  // light along the spine, suggests a round fuselage
+  uint16_t shadow;     // drop shadow, usually the panel background darkened
+  uint16_t fin;        // vertical fin (airline colour)
+};
+
+// Draw into an RGB565 framebuffer of w x h, centred on (cx, cy). `size` is the
+// larger of length and wingspan in pixels; trackDeg 0 = nose up, clockwise.
+void drawPlane(uint16_t* fb, int16_t w, int16_t h, float cx, float cy, float size, float trackDeg,
+               PlaneFamily fam, const PlaneStyle& style);
+
+// Alpha-blend one RGB565 pixel; a is 0-255.
+static inline uint16_t blend565(uint16_t dst, uint16_t src, uint8_t a) {
+  if (a == 0) return dst;
+  if (a == 255) return src;
+  uint32_t r = ((src >> 11) * a + (dst >> 11) * (255 - a)) / 255;
+  uint32_t g = (((src >> 5) & 63) * a + ((dst >> 5) & 63) * (255 - a)) / 255;
+  uint32_t b = ((src & 31) * a + (dst & 31) * (255 - a)) / 255;
+  return (r << 11) | (g << 5) | b;
+}
