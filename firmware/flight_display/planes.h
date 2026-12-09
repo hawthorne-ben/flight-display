@@ -9,7 +9,23 @@ enum class PlaneFamily : uint8_t {
   Narrowbody, Widebody, Quad, Regional, RearJet, Turboprop, LightProp, Helicopter
 };
 
+// What to draw for a type: its family's airframe, stretched to the real
+// aircraft's proportions where the type is known (an A321 is longer and slimmer
+// than an A319, a 757 longer still), and how big it is.
+struct PlaneType {
+  PlaneFamily family;
+  float lengthM, spanM, widthM;  // real dimensions; helicopters: rotor diameter for both
+  uint8_t enginesPerSide;        // 0 = the family's usual
+};
+
+// `speedKt` guesses when the type is missing or unknown (pass a negative to keep
+// the old airliner default, e.g. when only classifying).
+PlaneType planeType(const char* typeCode, int speedKt = -1);
 PlaneFamily planeFamily(const char* typeCode);
+
+// Relative size, 0.5 (Cessna) to 1.0 (777, 747, A380): log-compressed so a
+// small plane still reads but a heavy clearly fills more of the ring.
+float planeSizeFrac(const PlaneType& t);
 
 struct PlaneStyle {
   uint16_t body;       // fuselage
@@ -22,11 +38,11 @@ struct PlaneStyle {
 };
 
 // Draw into an RGB565 framebuffer of w x h, centred on (cx, cy). `size` is the
-// larger of length and wingspan in pixels; trackDeg 0 = nose up, clockwise.
+// larger of length and wingspan in pixels (scale by planeSizeFrac first for true relative size); trackDeg 0 = nose up, clockwise.
 // With `alpha` (w x h, cleared to 0, fb cleared to black) it renders a sprite:
 // fb holds premultiplied colour and alpha the coverage, for spriteComposite().
 void drawPlane(uint16_t* fb, int16_t w, int16_t h, float cx, float cy, float size, float trackDeg,
-               PlaneFamily fam, const PlaneStyle& style, uint8_t* alpha = nullptr);
+               const PlaneType& type, const PlaneStyle& style, uint8_t* alpha = nullptr);
 
 // Paste a sprite from drawPlane(..., alpha) at x,y into dst (stride dstW), clipped to clipW x clipH.
 void spriteComposite(uint16_t* dst, int16_t dstW, int16_t clipW, int16_t clipH, int16_t x, int16_t y,

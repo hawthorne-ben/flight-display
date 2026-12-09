@@ -13,30 +13,188 @@ static bool anyPrefix(const char* t, const char* const* list) {
   return false;
 }
 
-PlaneFamily planeFamily(const char* t) {
-  if (!t || !*t) return PlaneFamily::Narrowbody;
-  // Order matters: bizjets before the Cessna singles (C25A vs C172), H25B before helicopters.
+using F = PlaneFamily;
+
+// Real dimensions (m) of the types that make up most traffic, so each draws with
+// its own proportions. Anything not listed falls back to a family by prefix, at
+// that family's reference size (below). Length, span, fuselage width.
+struct TypeDims {
+  char code[5];
+  F family;
+  float len, span, width;
+  uint8_t engines;
+};
+static const TypeDims kTypes[] = {
+    // Airbus and Boeing narrowbodies
+    {"A318", F::Narrowbody, 31.4f, 34.1f, 3.95f, 0}, {"A319", F::Narrowbody, 33.8f, 35.8f, 3.95f, 0},
+    {"A320", F::Narrowbody, 37.6f, 35.8f, 3.95f, 0}, {"A321", F::Narrowbody, 44.5f, 35.8f, 3.95f, 0},
+    {"A19N", F::Narrowbody, 33.8f, 35.8f, 3.95f, 0}, {"A20N", F::Narrowbody, 37.6f, 35.8f, 3.95f, 0},
+    {"A21N", F::Narrowbody, 44.5f, 35.8f, 3.95f, 0}, {"B732", F::Narrowbody, 30.5f, 28.4f, 3.76f, 0},
+    {"B733", F::Narrowbody, 33.4f, 28.9f, 3.76f, 0}, {"B734", F::Narrowbody, 36.4f, 28.9f, 3.76f, 0},
+    {"B735", F::Narrowbody, 31.0f, 28.9f, 3.76f, 0}, {"B736", F::Narrowbody, 31.2f, 35.8f, 3.76f, 0},
+    {"B737", F::Narrowbody, 33.6f, 35.8f, 3.76f, 0}, {"B738", F::Narrowbody, 39.5f, 35.8f, 3.76f, 0},
+    {"B739", F::Narrowbody, 42.1f, 35.8f, 3.76f, 0}, {"B37M", F::Narrowbody, 35.6f, 35.9f, 3.76f, 0},
+    {"B38M", F::Narrowbody, 39.5f, 35.9f, 3.76f, 0}, {"B39M", F::Narrowbody, 42.2f, 35.9f, 3.76f, 0},
+    {"B3XM", F::Narrowbody, 43.8f, 35.9f, 3.76f, 0}, {"P8", F::Narrowbody, 39.5f, 37.6f, 3.76f, 0},
+    {"B752", F::Narrowbody, 47.3f, 38.0f, 3.76f, 0}, {"B753", F::Narrowbody, 54.4f, 38.0f, 3.76f, 0},
+    // Widebodies
+    {"A306", F::Widebody, 54.1f, 44.8f, 5.64f, 0}, {"A310", F::Widebody, 46.7f, 43.9f, 5.64f, 0},
+    {"A332", F::Widebody, 58.8f, 60.3f, 5.64f, 0}, {"A333", F::Widebody, 63.7f, 60.3f, 5.64f, 0},
+    {"A339", F::Widebody, 63.7f, 64.0f, 5.64f, 0}, {"A359", F::Widebody, 66.8f, 64.8f, 5.96f, 0},
+    {"A35K", F::Widebody, 73.8f, 64.8f, 5.96f, 0}, {"B762", F::Widebody, 48.5f, 47.6f, 5.03f, 0},
+    {"B763", F::Widebody, 54.9f, 50.0f, 5.03f, 0}, {"B764", F::Widebody, 61.4f, 51.9f, 5.03f, 0},
+    {"B772", F::Widebody, 63.7f, 60.9f, 6.19f, 0}, {"B77L", F::Widebody, 63.7f, 64.8f, 6.19f, 0},
+    {"B77W", F::Widebody, 73.9f, 64.8f, 6.19f, 0}, {"B778", F::Widebody, 70.9f, 71.8f, 6.19f, 0},
+    {"B779", F::Widebody, 76.7f, 71.8f, 6.19f, 0}, {"B788", F::Widebody, 56.7f, 60.1f, 5.77f, 0},
+    {"B789", F::Widebody, 62.8f, 60.1f, 5.77f, 0}, {"B78X", F::Widebody, 68.3f, 60.1f, 5.77f, 0},
+    {"MD11", F::Widebody, 61.6f, 51.7f, 6.0f, 0},  {"DC10", F::Widebody, 55.5f, 47.3f, 6.0f, 0},
+    {"KC46", F::Widebody, 50.5f, 48.1f, 5.03f, 0},
+    // Four engines
+    {"B744", F::Quad, 70.7f, 64.4f, 6.5f, 0}, {"B748", F::Quad, 76.3f, 68.4f, 6.5f, 0},
+    {"A388", F::Quad, 72.7f, 79.8f, 7.14f, 0}, {"A343", F::Quad, 63.7f, 60.3f, 5.64f, 0},
+    {"A346", F::Quad, 75.3f, 63.5f, 5.64f, 0}, {"C17", F::Quad, 53.0f, 51.8f, 6.85f, 0},
+    {"K35R", F::Quad, 41.5f, 39.9f, 3.7f, 0},  {"B52", F::Quad, 48.5f, 56.4f, 3.0f, 0},
+    // Regional jets, wing-mounted engines
+    {"E170", F::Regional, 29.9f, 26.0f, 3.0f, 0}, {"E75L", F::Regional, 31.7f, 26.0f, 3.0f, 0},
+    {"E75S", F::Regional, 31.7f, 26.0f, 3.0f, 0}, {"E190", F::Regional, 36.2f, 28.7f, 3.0f, 0},
+    {"E195", F::Regional, 38.7f, 28.7f, 3.0f, 0}, {"E290", F::Regional, 36.2f, 33.7f, 3.0f, 0},
+    {"E295", F::Regional, 41.5f, 35.1f, 3.0f, 0}, {"BCS1", F::Regional, 35.0f, 35.1f, 3.7f, 0},
+    {"BCS3", F::Regional, 38.7f, 35.1f, 3.7f, 0},
+    // Rear-engined: regional jets, old twins, business jets
+    {"CRJ2", F::RearJet, 26.8f, 21.2f, 2.7f, 0},  {"CRJ7", F::RearJet, 32.5f, 23.2f, 2.7f, 0},
+    {"CRJ9", F::RearJet, 36.2f, 24.9f, 2.7f, 0},  {"CRJX", F::RearJet, 39.1f, 26.2f, 2.7f, 0},
+    {"E135", F::RearJet, 26.3f, 20.0f, 2.25f, 0}, {"E145", F::RearJet, 29.9f, 20.0f, 2.25f, 0},
+    {"MD88", F::RearJet, 45.1f, 32.9f, 3.35f, 0}, {"MD90", F::RearJet, 46.5f, 32.9f, 3.35f, 0},
+    {"B712", F::RearJet, 37.8f, 28.4f, 3.35f, 0}, {"GLF4", F::RearJet, 26.9f, 23.7f, 2.4f, 0},
+    {"GLF5", F::RearJet, 29.4f, 28.5f, 2.5f, 0},  {"GLF6", F::RearJet, 30.4f, 30.4f, 2.6f, 0},
+    {"GA5C", F::RearJet, 27.7f, 26.3f, 2.5f, 0},  {"GA6C", F::RearJet, 30.4f, 28.8f, 2.5f, 0},
+    {"G280", F::RearJet, 20.4f, 19.2f, 2.2f, 0},  {"GLEX", F::RearJet, 30.3f, 28.6f, 2.7f, 0},
+    {"GL5T", F::RearJet, 29.5f, 28.6f, 2.7f, 0},  {"GL7T", F::RearJet, 33.8f, 31.7f, 2.8f, 0},
+    {"CL30", F::RearJet, 20.9f, 19.5f, 2.2f, 0},  {"CL35", F::RearJet, 20.9f, 19.5f, 2.2f, 0},
+    {"CL60", F::RearJet, 20.9f, 19.6f, 2.7f, 0},  {"C25A", F::RearJet, 13.0f, 14.3f, 1.5f, 0},
+    {"C25B", F::RearJet, 15.6f, 16.3f, 1.5f, 0},  {"C25C", F::RearJet, 16.3f, 15.5f, 1.5f, 0},
+    {"C56X", F::RearJet, 15.8f, 17.2f, 1.7f, 0},  {"C68A", F::RearJet, 19.4f, 22.0f, 1.9f, 0},
+    {"C700", F::RearJet, 22.3f, 21.0f, 2.0f, 0},  {"LJ45", F::RearJet, 17.7f, 14.6f, 1.6f, 0},
+    {"LJ75", F::RearJet, 17.7f, 15.5f, 1.6f, 0},  {"E50P", F::RearJet, 12.8f, 12.3f, 1.6f, 0},
+    {"E55P", F::RearJet, 15.6f, 16.2f, 1.8f, 0},  {"PC24", F::RearJet, 16.9f, 17.0f, 1.7f, 0},
+    {"HDJT", F::RearJet, 13.0f, 12.1f, 1.4f, 0},  {"F2TH", F::RearJet, 20.2f, 19.3f, 2.3f, 0},
+    {"F900", F::RearJet, 20.2f, 19.3f, 2.3f, 0},  {"FA7X", F::RearJet, 23.2f, 26.2f, 2.4f, 0},
+    {"FA8X", F::RearJet, 24.5f, 26.3f, 2.4f, 0},  {"H25B", F::RearJet, 15.6f, 15.7f, 1.8f, 0},
+    // Propellers on the wing: airliners, military twins and fours, light twins
+    {"DH8A", F::Turboprop, 22.3f, 25.9f, 2.7f, 0}, {"DH8C", F::Turboprop, 25.7f, 27.4f, 2.7f, 0},
+    {"DH8D", F::Turboprop, 32.8f, 28.4f, 2.7f, 0}, {"AT45", F::Turboprop, 22.7f, 24.6f, 2.8f, 0},
+    {"AT72", F::Turboprop, 27.2f, 27.1f, 2.8f, 0}, {"AT75", F::Turboprop, 27.2f, 27.1f, 2.8f, 0},
+    {"AT76", F::Turboprop, 27.2f, 27.1f, 2.8f, 0}, {"SF34", F::Turboprop, 19.7f, 21.4f, 2.3f, 0},
+    {"DHC6", F::Turboprop, 15.8f, 19.8f, 1.6f, 0}, {"B190", F::Turboprop, 17.6f, 17.7f, 1.4f, 0},
+    {"SW4", F::Turboprop, 18.1f, 17.4f, 1.6f, 0},  {"C295", F::Turboprop, 24.5f, 25.8f, 2.7f, 0},
+    {"C27J", F::Turboprop, 22.7f, 28.7f, 2.9f, 0}, {"C130", F::Turboprop, 29.8f, 40.4f, 4.3f, 2},
+    {"C30J", F::Turboprop, 34.4f, 40.4f, 4.3f, 2}, {"P3", F::Turboprop, 35.6f, 30.4f, 3.5f, 2},
+    {"BE10", F::Turboprop, 12.2f, 14.0f, 1.4f, 0}, {"BE20", F::Turboprop, 13.3f, 16.6f, 1.4f, 0},
+    {"BE30", F::Turboprop, 14.2f, 17.7f, 1.4f, 0}, {"B350", F::Turboprop, 14.2f, 17.7f, 1.4f, 0},
+    {"BE9L", F::Turboprop, 10.8f, 15.3f, 1.4f, 0}, {"BE9T", F::Turboprop, 10.8f, 15.3f, 1.4f, 0},
+    {"BE55", F::Turboprop, 8.5f, 11.5f, 1.2f, 0},  {"BE58", F::Turboprop, 9.1f, 11.5f, 1.2f, 0},
+    {"BE76", F::Turboprop, 8.9f, 11.6f, 1.2f, 0},  {"PA23", F::Turboprop, 8.4f, 11.3f, 1.2f, 0},
+    {"PA27", F::Turboprop, 8.4f, 11.3f, 1.2f, 0},  {"PA30", F::Turboprop, 7.7f, 10.9f, 1.2f, 0},
+    {"PA31", F::Turboprop, 9.9f, 12.4f, 1.3f, 0},  {"PA34", F::Turboprop, 8.7f, 11.9f, 1.2f, 0},
+    {"PA44", F::Turboprop, 8.4f, 11.8f, 1.2f, 0},  {"C310", F::Turboprop, 9.7f, 11.3f, 1.2f, 0},
+    {"C340", F::Turboprop, 10.5f, 11.6f, 1.3f, 0}, {"C402", F::Turboprop, 11.1f, 13.5f, 1.3f, 0},
+    {"C414", F::Turboprop, 11.1f, 13.5f, 1.3f, 0}, {"C421", F::Turboprop, 11.1f, 12.5f, 1.3f, 0},
+    {"C441", F::Turboprop, 11.9f, 15.0f, 1.4f, 0}, {"DA42", F::Turboprop, 8.6f, 13.4f, 1.1f, 0},
+    {"DA62", F::Turboprop, 9.2f, 14.6f, 1.2f, 0},  {"P68", F::Turboprop, 9.4f, 12.0f, 1.2f, 0},
+    {"TWEN", F::Turboprop, 8.7f, 11.4f, 1.2f, 0},  // Tecnam P2006T
+    // Light singles
+    {"C150", F::LightProp, 7.3f, 10.1f, 1.0f, 0},  {"C152", F::LightProp, 7.3f, 10.1f, 1.0f, 0},
+    {"C172", F::LightProp, 8.3f, 11.0f, 1.16f, 0}, {"C182", F::LightProp, 8.8f, 11.0f, 1.16f, 0},
+    {"C82T", F::LightProp, 8.8f, 11.0f, 1.16f, 0}, {"C206", F::LightProp, 8.6f, 11.0f, 1.2f, 0},
+    {"C210", F::LightProp, 8.6f, 11.2f, 1.2f, 0},  {"C208", F::LightProp, 11.5f, 15.9f, 1.6f, 0},
+    {"P28A", F::LightProp, 7.3f, 10.7f, 1.1f, 0},  {"P28B", F::LightProp, 7.5f, 10.7f, 1.1f, 0},
+    {"PA32", F::LightProp, 8.4f, 11.0f, 1.2f, 0},  {"SR20", F::LightProp, 7.9f, 11.7f, 1.2f, 0},
+    {"SR22", F::LightProp, 7.9f, 11.7f, 1.2f, 0},  {"M20P", F::LightProp, 7.5f, 10.7f, 1.1f, 0},
+    {"BE35", F::LightProp, 8.4f, 10.2f, 1.2f, 0},  {"BE36", F::LightProp, 8.4f, 10.2f, 1.2f, 0},
+    {"DA40", F::LightProp, 8.0f, 11.9f, 1.1f, 0},  {"PC12", F::LightProp, 14.4f, 16.3f, 1.6f, 0},
+    {"TBM9", F::LightProp, 10.7f, 12.8f, 1.3f, 0}, {"TBM7", F::LightProp, 10.6f, 12.8f, 1.3f, 0},
+    {"KODI", F::LightProp, 10.4f, 13.7f, 1.5f, 0},
+    // Helicopters: rotor diameter
+    {"R22", F::Helicopter, 7.7f, 7.7f, 0, 0},    {"R44", F::Helicopter, 10.1f, 10.1f, 0, 0},
+    {"R66", F::Helicopter, 10.1f, 10.1f, 0, 0},  {"B06", F::Helicopter, 10.2f, 10.2f, 0, 0},
+    {"B407", F::Helicopter, 10.7f, 10.7f, 0, 0}, {"B429", F::Helicopter, 11.0f, 11.0f, 0, 0},
+    {"B212", F::Helicopter, 14.6f, 14.6f, 0, 0}, {"B412", F::Helicopter, 14.0f, 14.0f, 0, 0},
+    {"EC35", F::Helicopter, 10.2f, 10.2f, 0, 0}, {"EC45", F::Helicopter, 11.0f, 11.0f, 0, 0},
+    {"AS50", F::Helicopter, 10.7f, 10.7f, 0, 0}, {"AS65", F::Helicopter, 11.9f, 11.9f, 0, 0},
+    {"A139", F::Helicopter, 13.8f, 13.8f, 0, 0}, {"A169", F::Helicopter, 12.1f, 12.1f, 0, 0},
+    {"S76", F::Helicopter, 13.4f, 13.4f, 0, 0},  {"S92", F::Helicopter, 17.2f, 17.2f, 0, 0},
+    {"H60", F::Helicopter, 16.4f, 16.4f, 0, 0},  {"H47", F::Helicopter, 18.3f, 18.3f, 0, 0},
+};
+
+// Each family's reference aircraft, the proportions its airframe below is drawn
+// at: A320, 787-9, 747-400, E175, a mid-size bizjet, Q400, C172, a light helicopter.
+static PlaneType familyDefault(F f) {
+  switch (f) {
+    case F::Widebody: return {f, 62.8f, 57.8f, 5.77f, 0};
+    case F::Quad: return {f, 70.7f, 64.4f, 6.5f, 0};
+    case F::Regional: return {f, 31.7f, 26.0f, 3.0f, 0};
+    case F::RearJet: return {f, 25.0f, 20.0f, 2.1f, 0};
+    case F::Turboprop: return {f, 32.8f, 28.4f, 2.7f, 0};
+    case F::LightProp: return {f, 8.3f, 11.0f, 1.16f, 0};
+    case F::Helicopter: return {f, 11.0f, 11.0f, 0, 0};
+    default: return {F::Narrowbody, 37.6f, 35.8f, 3.95f, 0};
+  }
+}
+
+// Family by prefix, for types not in the table. Order matters: bizjets before
+// the Cessna singles (C25A vs C172), H25B before helicopters. Returns false if
+// nothing matches.
+static bool familyByPrefix(const char* t, F& out) {
   static const char* const quad[] = {"B74", "A34", "A38", "IL96", "B52", "K35", nullptr};
   static const char* const wide[] = {"B76", "B77", "B78", "A30", "A310", "A33", "A35", "MD11", "DC10",
                                      "KC46", nullptr};
   static const char* const rear[] = {"CRJ", "E135", "E145", "E45X", "MD8", "MD9", "B712", "DC9", "F100",
-                                     "GLF", "GLEX", "GL5T", "GL7T", "C25", "C5", "C6", "C7", "LJ", "CL3",
-                                     "CL6", "FA", "E50P", "E55P", "PC24", "HDJT", "PRM1", "H25", nullptr};
+                                     "GLF", "GLEX", "GL5T", "GL7T", "GA5", "GA6", "GA7", "GA8", "G150",
+                                     "G200", "G280", "C25", "C5", "C6", "C7", "LJ", "CL3", "CL6", "FA",
+                                     "F2TH", "F900", "E50P", "E55P", "E545", "E550", "PC24", "HDJT", "PRM1",
+                                     "H25", "BE40", "SF50", "EA50", nullptr};
   static const char* const regional[] = {"E17", "E19", "E29", "E75", "BCS", "A22", "RJ", "B46", nullptr};
-  static const char* const turboprop[] = {"DH8", "AT4", "AT7", "SF34", "B190", "D328", "J41", "DHC6", nullptr};
+  static const char* const turboprop[] = {"DH8", "AT4", "AT7", "SF34", "B190", "D328", "J41", "DHC6", "C130",
+                                          "C30J", "BE10", "BE20", "BE30", "BE9", "BE5", "BE6", "BE7", "B35", "PA31", "C4", "C3",
+                                          nullptr};
   static const char* const heli[] = {"EC", "R22", "R44", "R66", "AS3", "AS5", "AS6", "B06", "B407", "B429",
-                                     "B412", "S76", "S92", "A109", "A119", "A139", "A169", "H60", "UH",
-                                     "H125", "H130", "H135", "H145", "MD50", "MD52", "MD60", nullptr};
-  static const char* const light[] = {"C1", "C2", "C3", "C4", "P28", "PA", "SR2", "BE", "M20", "DA4", "DA2",
-                                      "RV", "PC12", "TBM", "C208", "KODI", "G36", "AA5", nullptr};
-  if (anyPrefix(t, quad) || !strcmp(t, "C17")) return PlaneFamily::Quad;  // C17 exactly, not C172
-  if (anyPrefix(t, wide)) return PlaneFamily::Widebody;
-  if (anyPrefix(t, rear)) return PlaneFamily::RearJet;
-  if (anyPrefix(t, regional)) return PlaneFamily::Regional;
-  if (anyPrefix(t, turboprop)) return PlaneFamily::Turboprop;
-  if (anyPrefix(t, heli)) return PlaneFamily::Helicopter;
-  if (anyPrefix(t, light)) return PlaneFamily::LightProp;
-  return PlaneFamily::Narrowbody;
+                                     "B412", "B212", "B505", "S76", "S92", "A109", "A119", "A139", "A169",
+                                     "H60", "H47", "UH", "H125", "H130", "H135", "H145", "H160", "MD50",
+                                     "MD52", "MD60", "BK17", nullptr};
+  static const char* const light[] = {"C1", "C2", "P28", "PA", "SR2", "BE", "M20", "DA4", "DA2", "RV",
+                                      "PC12", "TBM", "C208", "KODI", "G36", "AA5", nullptr};
+  if (anyPrefix(t, quad) || !strcmp(t, "C17")) out = F::Quad;  // C17 exactly, not C172
+  else if (anyPrefix(t, wide)) out = F::Widebody;
+  else if (anyPrefix(t, rear)) out = F::RearJet;
+  else if (anyPrefix(t, regional)) out = F::Regional;
+  else if (anyPrefix(t, turboprop)) out = F::Turboprop;
+  else if (anyPrefix(t, heli)) out = F::Helicopter;
+  else if (anyPrefix(t, light)) out = F::LightProp;
+  else if (startsWith(t, "A3") || startsWith(t, "B73") || startsWith(t, "B75") || startsWith(t, "A2"))
+    out = F::Narrowbody;
+  else return false;
+  return true;
+}
+
+PlaneType planeType(const char* t, int speedKt) {
+  if (t && *t && strcmp(t, "ZZZZ")) {
+    for (const TypeDims& d : kTypes)
+      if (!strcmp(t, d.code)) return {d.family, d.len, d.span, d.width, d.engines};
+    F f;
+    if (familyByPrefix(t, f)) return familyDefault(f);
+  }
+  // No type, or one we don't know: guess from speed. Slow is almost always a
+  // light plane; fast and unknown, an airliner. Without a speed, the airliner.
+  if (speedKt >= 0 && speedKt < 170) return familyDefault(F::LightProp);
+  return familyDefault(F::Narrowbody);
+}
+
+PlaneFamily planeFamily(const char* t) { return planeType(t).family; }
+
+float planeSizeFrac(const PlaneType& t) {
+  float m = fmaxf(t.lengthM, t.spanM);
+  float f = 0.5f + 0.5f * logf(fmaxf(m, 10.0f) / 10.0f) / logf(75.0f / 10.0f);
+  return fminf(1.0f, f);
 }
 
 // ---------------------------------------------------------------- airframes
@@ -80,6 +238,34 @@ static const Airframe& airframe(PlaneFamily f) {
     case PlaneFamily::LightProp: return kLight;
     default: return kNarrow;
   }
+}
+
+// The family's airframe stretched to a type's real proportions. Everything here
+// is in fuselage lengths, so a longer fuselage on the same wing (A321 vs A320)
+// means a relatively smaller wing, tail and engines, and a slimmer body.
+static Airframe shaped(const PlaneType& t) {
+  Airframe a = airframe(t.family);
+  if (t.family == PlaneFamily::Helicopter || t.lengthM <= 0) return a;
+  float k = t.spanM / t.lengthM / 2 / a.span;  // wing size relative to the reference
+  a.span *= k;
+  a.rootChord *= k;
+  a.tipChord *= k;
+  a.sweep *= k;
+  a.tailRoot *= k;
+  a.tailTip *= k;
+  a.tailSpan *= k;
+  a.tailSweep *= k;
+  a.engLen *= k;
+  a.engW *= k;
+  a.propR *= k;
+  if (t.widthM > 0) a.fuse = t.widthM / t.lengthM / 2;
+  if (t.enginesPerSide == 2 && a.engines < 2) {  // C-130, P-3: two props per side
+    a.engines = 2;
+    a.engPos[0] = .28f;
+    a.engPos[1] = .56f;
+    a.propR *= .7f;
+  }
+  return a;
 }
 
 // ---------------------------------------------------------------- polygons
@@ -340,7 +526,8 @@ void spriteComposite(uint16_t* dst, int16_t dstW, int16_t clipW, int16_t clipH, 
 }
 
 void drawPlane(uint16_t* fb, int16_t w, int16_t h, float cx, float cy, float size, float trackDeg,
-               PlaneFamily fam, const PlaneStyle& st, uint8_t* alpha) {
+               const PlaneType& type, const PlaneStyle& st, uint8_t* alpha) {
+  const PlaneFamily fam = type.family;
   struct Reset { ~Reset() { gAlpha = nullptr; } } reset;
   gAlpha = alpha;
   float a = trackDeg * (float)M_PI / 180.0f;
@@ -352,7 +539,7 @@ void drawPlane(uint16_t* fb, int16_t w, int16_t h, float cx, float cy, float siz
     return;
   }
 
-  const Airframe& af = airframe(fam);
+  const Airframe af = shaped(type);
   t.scale = size / fmaxf(1.0f, 2 * af.span);
   t.pivotY = 0.5f;
   const bool light = fam == PlaneFamily::LightProp;
@@ -445,10 +632,11 @@ void drawPlane(uint16_t* fb, int16_t w, int16_t h, float cx, float cy, float siz
 
   s.n = 0;  // propellers, edge-on
   if (af.props)
-    for (int side = -1; side <= 1; side += 2) {
-      float x = side * af.engPos[0] * af.span;
-      rect(s, x, wingLE(af, x) - af.engLen * engAhead(af) - .012f, af.propR, .008f);
-    }
+    for (int side = -1; side <= 1; side += 2)
+      for (int i = 0; i < af.engines; i++) {
+        float x = side * af.engPos[i] * af.span;
+        rect(s, x, wingLE(af, x) - af.engLen * engAhead(af) - .012f, af.propR, .008f);
+      }
   if (af.noseProp) rect(s, 0, -.012f, af.propR, .008f);
   if (s.n) fill(fb, w, h, t, s, st.dark, 180);
 

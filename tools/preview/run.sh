@@ -31,5 +31,12 @@ for i, f in enumerate(fs):
     draw.text((x, y + 4), os.path.basename(f)[:-4], fill=(200, 200, 200))
     sheet.paste(Image.open(f), (x, y + LABEL))
 sheet.save(os.path.join(d, "review.png"))
+# Silhouette gallery with type labels.
+g = Image.open(os.path.join(d, "gallery.png")).convert("RGB")
+gd = ImageDraw.Draw(g)
+types = "A319 A320 A321 B38M B39M B752 B753 B763 B789 B77W A359 A35K B748 A388 E75L BCS3 CRJ9 E145 GLF6 C56X HDJT DH8D C30J C27J B350 DA62 PC12 C172 C152 SR22 R44 EC35 H60 B212 ZZZZ".split()
+for i, t in enumerate(types):
+    gd.text(((i % 7) * 140 + 6, (i // 7) * 140 + 124), t, fill=(170, 170, 170))
+g.save(os.path.join(d, "gallery.png"))
 print(f"{len(fs)} samples -> out/review.png")
 PY

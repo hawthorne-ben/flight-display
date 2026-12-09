@@ -7,6 +7,7 @@
 #include "logos.h"
 #include "settings.h"
 #include "ui.h"
+#include "planes.h"
 #include <math.h>
 #include <stdio.h>
 
@@ -125,7 +126,41 @@ static Snapshot one(const Spec& main, int others) {
 
 static void animate();
 
+// Every silhouette side by side at the size it gets on the dev panel (ring
+// 130 px x planeSizeFrac), nose up, labelled by the caller (gallery.ppm -> png).
+static void gallery() {
+  static const char* const types[] = {
+      "A319", "A320", "A321", "B38M", "B39M", "B752", "B753",   // narrowbody stretches
+      "B763", "B789", "B77W", "A359", "A35K", "B748", "A388",   // heavies
+      "E75L", "BCS3", "CRJ9", "E145", "GLF6", "C56X", "HDJT",   // regional and bizjets
+      "DH8D", "C30J", "C27J", "B350", "DA62", "PC12", "C172",   // props
+      "C152", "SR22", "R44", "EC35", "H60", "B212", "ZZZZ",     // light, helicopters, unknown
+  };
+  constexpr int COLS = 7, CELL = 140;
+  const int n = sizeof types / sizeof types[0], rows = (n + COLS - 1) / COLS;
+  const int W = COLS * CELL, H = rows * CELL;
+  static uint16_t fb[COLS * CELL * 5 * CELL];
+  auto rgb = [](int r, int g, int b) { return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3)); };
+  for (int i = 0; i < W * H; i++) fb[i] = rgb(22, 22, 25);
+  PlaneStyle st{rgb(226, 222, 214), rgb(176, 173, 166), rgb(120, 117, 112), rgb(46, 46, 50), 0xFFFF, rgb(6, 6, 7),
+                rgb(90, 140, 210)};
+  for (int i = 0; i < n; i++) {
+    PlaneType t = planeType(types[i], 250);
+    float cx = (i % COLS) * CELL + CELL / 2.0f, cy = (i / COLS) * CELL + CELL / 2.0f - 6;
+    drawPlane(fb, W, H, cx, cy, 130 * planeSizeFrac(t), 0, t, st);
+  }
+  FILE* f = fopen("gallery.ppm", "wb");
+  fprintf(f, "P6\n%d %d\n255\n", W, H);
+  for (int i = 0; i < W * H; i++) {
+    uint16_t c = fb[i];
+    uint8_t px[3] = {(uint8_t)((c >> 11) << 3), (uint8_t)(((c >> 5) & 63) << 2), (uint8_t)((c & 31) << 3)};
+    fwrite(px, 1, 3, f);
+  }
+  fclose(f);
+}
+
 int main(int argc, char** argv) {
+  gallery();
   if (argc > 1 && !strcmp(argv[1], "anim")) {
     animate();
     return 0;

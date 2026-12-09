@@ -222,12 +222,12 @@ struct Sprite {
     return px && alpha;
   }
   // Re-render if `k` differs from what's there.
-  void render(uint32_t k, float sz, float track, PlaneFamily fam, const PlaneStyle& style) {
+  void render(uint32_t k, float sz, float track, const PlaneType& type, const PlaneStyle& style) {
     if (k == key || !px) return;
     key = k;
     memset(px, 0, size * size * sizeof(uint16_t));
     memset(alpha, 0, size * size);
-    drawPlane(px, size, size, size / 2.0f, size / 2.0f, sz, track, fam, style, alpha);
+    drawPlane(px, size, size, size / 2.0f, size / 2.0f, sz, track, type, style, alpha);
   }
   void paste(int16_t cx, int16_t cy) {
     if (px) spriteComposite(c->getBuffer(), SCREEN_W, PANEL_W, SCREEN_H, cx - size / 2, cy - size / 2, px, alpha, size, size);
@@ -281,11 +281,13 @@ static const char* displayName(const Flight& f) {
 
 static void drawAircraft(const Flight& f, const Brand& b) {
   PlaneStyle style{PLANE, PLANE_WING, PLANE_DETAIL, PLANE_DARK, 0xFFFF, PLANE_SHADOW, b.accent};
-  // No type (common for ground-radar relays): guess from speed rather than
-  // defaulting to an airliner; anything this slow is almost always a light plane.
-  PlaneFamily fam = *f.typeCode || f.speedKt >= 150 ? planeFamily(f.typeCode) : PlaneFamily::LightProp;
-  uint32_t key = 1 + ((uint32_t)fam << 28 ^ (uint32_t)lroundf(f.trackDeg) << 16 ^ b.accent);
-  heroSprite.render(key, RING_R * 1.62f, f.trackDeg, fam, style);
+  // Real proportions for the type, and real relative size: a Cessna draws at about
+  // half the size of a 777. No type (common for ground-radar relays): guessed from speed.
+  PlaneType type = planeType(f.typeCode, f.speedKt);
+  uint32_t typeHash = 0;
+  for (const char* p = f.typeCode; *p; p++) typeHash = typeHash * 31 + (uint8_t)*p;
+  uint32_t key = 1 + ((uint32_t)type.family << 28 ^ typeHash << 20 ^ (uint32_t)lroundf(f.trackDeg) << 8 ^ b.accent);
+  heroSprite.render(key, RING_R * 1.62f * planeSizeFrac(type), f.trackDeg, type, style);
   heroSprite.paste(RING_CX, RING_CY);
 
   // Where to look: a dot on the ring at the bearing from home.
@@ -593,7 +595,7 @@ static void drawLoaderPlane(const UiStatus& st) {
   float a = HEADING_LOADER * (float)M_PI / 180.0f, len = 300;
   float x = RING_CX + sinf(a) * (p - 0.5f) * len, y = RING_CY - cosf(a) * (p - 0.5f) * len;
   PlaneStyle style{PLANE, PLANE_WING, PLANE_DETAIL, PLANE_DARK, 0xFFFF, PLANE_SHADOW, ACCENT};
-  loaderSprite.render(1, 70, HEADING_LOADER, PlaneFamily::Narrowbody, style);
+  loaderSprite.render(1, 70, HEADING_LOADER, planeType("A320"), style);
   loaderSprite.paste(lroundf(x), lroundf(y));
 }
 
