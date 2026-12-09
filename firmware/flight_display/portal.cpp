@@ -7,6 +7,8 @@
 #include <WiFi.h>
 
 #include "config.h"
+#include "flights.h"
+#include "ground.h"
 #include "net.h"
 #include "portal_page.h"
 #include "settings.h"
@@ -62,6 +64,12 @@ static void handleState() {
   pr["quietStart"] = s.quietStart;
   pr["quietEnd"] = s.quietEnd;
   pr["notable"] = s.notable;
+  GroundStatus g = groundStatus();
+  JsonObject gr = doc["ground"].to<JsonObject>();
+  gr["have"] = g.have;
+  gr["want"] = g.want;
+  gr["full"] = g.full;
+  doc["cloudCover"] = weatherCloudCover();
   doc["version"] = FW_VERSION;
   doc["host"] = HOSTNAME;
   sendJson(doc);

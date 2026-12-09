@@ -6,13 +6,18 @@ cd "$(dirname "$0")"
 GFX="${GFX:-$HOME/Documents/Arduino/libraries/Adafruit_GFX_Library}"
 FW=../../firmware/flight_display
 PNGDEC="${PNGDEC:-$HOME/Documents/Arduino/libraries/PNGdec/src}"
+JPEGDEC="${JPEGDEC:-$HOME/Documents/Arduino/libraries/JPEGDEC/src}"
 mkdir -p out/obj
+# Satellite ground for the samples, around the preview's (public, generic) Seattle home.
+python3 ../ground/fetch.py 47.62 -122.32 out 4  # only fetches what's missing
 # PNGdec's zlib is C; build it separately. Logos come from assets/fs/44 (tools/logos/build.py).
 for f in adler32 crc32 infback inffast inflate inftrees zutil; do
   clang -w -c "$PNGDEC/$f.c" -I "$PNGDEC" -o out/obj/$f.o
 done
-clang++ -std=c++17 -w -DARDUINO=10819 -DASSET_ROOT="\"$PWD/../../assets/fs/44\"" -I stub -I "$GFX" -I "$FW" -I "$PNGDEC" \
-  render.cpp "$FW/ui.cpp" "$FW/airlines.cpp" "$FW/planes.cpp" "$FW/logos.cpp" "$FW/clouds.cpp" "$PNGDEC/PNGdec.cpp" \
+clang++ -std=c++17 -w -DARDUINO=10819 -DASSET_ROOT="\"$PWD/../../assets/fs/44\"" -DGROUND_ROOT="\"$PWD/out\"" \
+  -I stub -I "$GFX" -I "$FW" -I "$PNGDEC" -I "$JPEGDEC" \
+  render.cpp "$FW/ui.cpp" "$FW/airlines.cpp" "$FW/planes.cpp" "$FW/logos.cpp" "$FW/clouds.cpp" "$FW/ground.cpp" \
+  "$PNGDEC/PNGdec.cpp" "$JPEGDEC/JPEGDEC.cpp" \
   "$GFX/Adafruit_GFX.cpp" out/obj/*.o -o out/render
 rm -f out/*.png
 (cd out && ./render && for f in *.ppm; do sips -s format png "$f" --out "${f%.ppm}.png" >/dev/null && rm "$f"; done)

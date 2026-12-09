@@ -35,6 +35,13 @@ struct PlaneStyle {
   uint16_t highlight;  // light along the spine, suggests a round fuselage
   uint16_t shadow;     // drop shadow, usually the panel background darkened
   uint16_t fin;        // vertical fin (airline colour)
+  // Light. sunX/sunY: screen direction toward the sun (unit, y down); sunElevDeg
+  // sets the drop shadow's length and the modelling; day 0..1 fades both out at
+  // night, when the navigation lights come on instead.
+  float sunX = 0, sunY = -1, sunElevDeg = 35, day = 1;
+  // Draw the drop shadow just under the plane (on a cloud deck). Off when the
+  // caller places a ground shadow itself (drawPlaneFootprint).
+  bool castShadow = true;
 };
 
 // Draw into an RGB565 framebuffer of w x h, centred on (cx, cy). `size` is the
@@ -43,6 +50,17 @@ struct PlaneStyle {
 // fb holds premultiplied colour and alpha the coverage, for spriteComposite().
 void drawPlane(uint16_t* fb, int16_t w, int16_t h, float cx, float cy, float size, float trackDeg,
                const PlaneType& type, const PlaneStyle& style, uint8_t* alpha = nullptr);
+
+// The plane's outline as coverage only (alpha, w x h, cleared to 0), softened by
+// `blurPx`, for a shadow cast on the ground far from the plane. `scratch` is a
+// w x h RGB565 buffer it may scribble on. False for helicopters (no outline).
+bool drawPlaneFootprint(uint8_t* alpha, uint16_t* scratch, int16_t w, int16_t h, float size, float trackDeg,
+                        const PlaneType& type, float blurPx);
+
+// Darken dst by a coverage mask (from drawPlaneFootprint), at up to `opacity`,
+// toward `tint`, centred at cx,cy; clipped to clipW x clipH.
+void shadowComposite(uint16_t* dst, int16_t dstW, int16_t clipW, int16_t clipH, int16_t cx, int16_t cy,
+                     const uint8_t* alpha, int16_t w, int16_t h, uint16_t tint, uint8_t opacity);
 
 // Paste a sprite from drawPlane(..., alpha) at x,y into dst (stride dstW), clipped to clipW x clipH.
 void spriteComposite(uint16_t* dst, int16_t dstW, int16_t clipW, int16_t clipH, int16_t x, int16_t y,

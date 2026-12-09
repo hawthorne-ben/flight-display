@@ -324,6 +324,17 @@ static void fuselage(Shape& s, float halfW, float noseBluntness) {
   for (int i = N - 1; i >= 0; i--) pt(p, -halfW * fmaxf(prof[i][1], i ? noseBluntness : 0), prof[i][0]);
 }
 
+// One side's outer band of the fuselage: from `inner` (fraction of the half
+// width) out to the skin, on side -1 or +1. For shading the round body.
+static void fuselageBand(Shape& s, float halfW, float noseBluntness, int side, float inner) {
+  static const float prof[][2] = {{0, 0},      {.008f, .38f}, {.025f, .68f}, {.05f, .88f}, {.09f, 1},
+                                  {.68f, 1},   {.80f, .82f},  {.90f, .55f},  {.97f, .3f},  {1, .18f}};
+  constexpr int N = sizeof prof / sizeof prof[0];
+  Poly& p = s.add();
+  for (int i = 0; i < N; i++) pt(p, side * halfW * fmaxf(prof[i][1], i ? noseBluntness : 0), prof[i][0]);
+  for (int i = N - 1; i >= 0; i--) pt(p, side * halfW * inner * fmaxf(prof[i][1], i ? noseBluntness : 0), prof[i][0]);
+}
+
 static void ellipse(Shape& s, float cx, float cy, float rx, float ry, int n = 24) {
   Poly& p = s.add();
   for (int i = 0; i < n; i++) {
@@ -487,6 +498,19 @@ static void flapLines(Shape& s, const Airframe& af) {
   }
 }
 
+// Elevator hinge lines on the tailplane, like the flap lines on the wing.
+static void elevatorLines(Shape& s, const Airframe& af) {
+  float x0 = af.fuse * 0.6f, x1 = af.tailSpan * 0.85f, w = .004f;
+  auto at = [&](float x) { return af.tailY + af.tailSweep * x / af.tailSpan + (af.tailRoot + (af.tailTip - af.tailRoot) * x / af.tailSpan) * 0.62f; };
+  for (int side = -1; side <= 1; side += 2) {
+    Poly& p = s.add();
+    pt(p, side * x0, at(x0));
+    pt(p, side * x1, at(x1));
+    pt(p, side * x1, at(x1) + w);
+    pt(p, side * x0, at(x0) + w);
+  }
+}
+
 // Vertical fin from above: a tapered blade on the centreline, thickest about
 // two-thirds back, drawn wider than life so the airline colour reads. `side`
 // -1/+1 gives one half, so the lit and shaded halves can differ.
@@ -525,6 +549,67 @@ void spriteComposite(uint16_t* dst, int16_t dstW, int16_t clipW, int16_t clipH, 
   }
 }
 
+bool drawPlaneFootprint(uint8_t* alpha, uint16_t* buf, int16_t w, int16_t h, float size, float trackDeg,
+                        const PlaneType& type, float blurPx) {
+  if (type.family == PlaneFamily::Helicopter) return false;
+  struct Reset { ~Reset() { gAlpha = nullptr; } } reset;
+  gAlpha = alpha;
+  float a = trackDeg * (float)M_PI / 180.0f;
+  const Airframe af = shaped(type);
+  Xf t{w / 2.0f, h / 2.0f, 0, cosf(a), sinf(a), 0.5f};
+  t.scale = size / fmaxf(1.0f, 2 * af.span);
+  Shape& s = scratch;
+  s.n = 0;
+  fuselage(s, af.fuse, type.family == PlaneFamily::LightProp ? .5f : 0);
+  wing(s, af.wingY, af.rootChord, af.tipChord, af.span, af.sweep);
+  wing(s, af.tailY, af.tailRoot, af.tailTip, af.tailSpan, af.tailSweep);
+  fill(buf, w, h, t, s, 0xFFFF);
+  // Box blur: the penumbra.
+  int r = (int)lroundf(blurPx);
+  if (r < 1) return true;
+  static uint8_t line[256];
+  for (int pass = 0; pass < 1; pass++) {
+    for (int y = 0; y < h; y++) {  // rows
+      uint8_t* row = alpha + y * w;
+      int sum = 0;
+      for (int x = -r; x <= r; x++) sum += row[x < 0 ? 0 : x >= w ? w - 1 : x];
+      for (int x = 0; x < w; x++) {
+        line[x] = sum / (2 * r + 1);
+        int out = x - r, in = x + r + 1;
+        sum += row[in >= w ? w - 1 : in] - row[out < 0 ? 0 : out];
+      }
+      memcpy(row, line, w);
+    }
+    for (int x = 0; x < w; x++) {  // columns
+      int sum = 0;
+      for (int y = -r; y <= r; y++) sum += alpha[(y < 0 ? 0 : y >= h ? h - 1 : y) * w + x];
+      for (int y = 0; y < h; y++) {
+        line[y] = sum / (2 * r + 1);
+        int out = y - r, in = y + r + 1;
+        sum += alpha[(in >= h ? h - 1 : in) * w + x] - alpha[(out < 0 ? 0 : out) * w + x];
+      }
+      for (int y = 0; y < h; y++) alpha[y * w + x] = line[y];
+    }
+  }
+  return true;
+}
+
+void shadowComposite(uint16_t* dst, int16_t dstW, int16_t clipW, int16_t clipH, int16_t cx, int16_t cy,
+                     const uint8_t* alpha, int16_t w, int16_t h, uint16_t tint, uint8_t opacity) {
+  const int x0 = cx - w / 2, y0 = cy - h / 2;
+  for (int r = 0; r < h; r++) {
+    int dy = y0 + r;
+    if (dy < 0 || dy >= clipH) continue;
+    for (int c = 0; c < w; c++) {
+      int dx = x0 + c;
+      uint8_t a = alpha[r * w + c];
+      if (!a || dx < 0 || dx >= clipW) continue;
+      uint16_t& d = dst[dy * dstW + dx];
+      d = blend565(d, tint, (uint8_t)(a * opacity / 255));
+    }
+  }
+}
+
 void drawPlane(uint16_t* fb, int16_t w, int16_t h, float cx, float cy, float size, float trackDeg,
                const PlaneType& type, const PlaneStyle& st, uint8_t* alpha) {
   const PlaneFamily fam = type.family;
@@ -545,16 +630,34 @@ void drawPlane(uint16_t* fb, int16_t w, int16_t h, float cx, float cy, float siz
   const bool light = fam == PlaneFamily::LightProp;
   Shape& s = scratch;
 
-  // Shadow: the whole footprint, offset down-right as if lit from the upper left.
-  Xf sh = t;
-  sh.cx += size * 0.035f;
-  sh.cy += size * 0.05f;
-  s.n = 0;
-  fuselage(s, af.fuse, light ? .5f : 0);
-  wing(s, af.wingY, af.rootChord, af.tipChord, af.span, af.sweep);
-  wing(s, af.tailY, af.tailRoot, af.tailTip, af.tailSpan, af.tailSweep);
-  engines(s, af, false);
-  fill(fb, w, h, sh, s, st.shadow, 150);
+  // Drop shadow: the whole footprint, cast away from the sun. Longer and softer
+  // (fainter) with the sun low; overhead it sits nearly under the plane. Gone at night.
+  const float elev = fmaxf(st.sunElevDeg, 3.0f);
+  const float len = fminf(0.24f, fmaxf(0.03f, 0.03f / tanf(elev * (float)M_PI / 180.0f)));
+  const float shadowA = st.day * (120 - 200 * (len - 0.03f));
+  if (st.castShadow && shadowA > 8) {
+    s.n = 0;
+    fuselage(s, af.fuse, light ? .5f : 0);
+    wing(s, af.wingY, af.rootChord, af.tipChord, af.span, af.sweep);
+    wing(s, af.tailY, af.tailRoot, af.tailTip, af.tailSpan, af.tailSweep);
+    engines(s, af, false);
+    // Four faint copies around the offset make a soft edge (penumbra), wider
+    // the further the shadow falls.
+    const float blur = 0.8f + size * len * 0.07f;
+    static const float jx[4] = {-1, 1, -1, 1}, jy[4] = {-1, -1, 1, 1};
+    for (int i = 0; i < 4; i++) {
+      Xf sh = t;
+      sh.cx -= st.sunX * size * len + jx[i] * blur * 0.7f;
+      sh.cy -= st.sunY * size * len + jy[i] * blur * 0.7f;
+      fill(fb, w, h, sh, s, st.shadow, (uint8_t)(shadowA * 0.3f));
+    }
+  }
+  // The sun in the plane's own frame (x toward the right wing, y toward the tail),
+  // for modelling: which side of the fuselage is lit, where its shadow falls on the wing.
+  const float mx = st.sunX * t.c + st.sunY * t.s, my = -st.sunX * t.s + st.sunY * t.c;
+  (void)my;
+  const int sunSide = mx >= 0 ? 1 : -1;
+  const float model = st.day * fminf(1.0f, fabsf(mx) * 1.3f);
 
   // Underwing engines first, so the wing covers all but the intake end.
   if (af.engines && !af.props) {
@@ -577,6 +680,7 @@ void drawPlane(uint16_t* fb, int16_t w, int16_t h, float cx, float cy, float siz
     if (!light) {
       s.n = 0;
       flapLines(s, af);
+      if (!highWing && !af.rearEngines) elevatorLines(s, af);
       fill(fb, w, h, t, s, st.detail, 170);
     }
     if (af.props) {
@@ -589,19 +693,67 @@ void drawPlane(uint16_t* fb, int16_t w, int16_t h, float cx, float cy, float siz
     s.n = 0;
     fuselage(s, af.fuse, light ? .5f : 0);
     fill(fb, w, h, t, s, st.body);
-    s.n = 0;  // spine highlight
-    rect(s, 0, .07f, af.fuse * 0.3f, .7f);
-    fill(fb, w, h, t, s, st.highlight, 110);
+    // Round fuselage: both edges turn away from the light; the side away from
+    // the sun more so, by how far the sun is off to that side.
+    s.n = 0;
+    fuselageBand(s, af.fuse, light ? .5f : 0, -sunSide, .45f);
+    fill(fb, w, h, t, s, st.dark, (uint8_t)(40 + 110 * model));
+    s.n = 0;
+    fuselageBand(s, af.fuse, light ? .5f : 0, sunSide, .75f);
+    fill(fb, w, h, t, s, st.dark, (uint8_t)(30 * st.day + 20));
+    s.n = 0;  // spine highlight, slid toward the sun
+    rect(s, sunSide * af.fuse * 0.28f * model, .07f, af.fuse * 0.28f, .7f);
+    fill(fb, w, h, t, s, st.highlight, (uint8_t)(60 + 70 * st.day));
   };
   if (highWing) {
     s.n = 0;  // low-set tailplane still goes under the fuselage
     wing(s, af.tailY, af.tailRoot, af.tailTip, af.tailSpan, af.tailSweep);
     fill(fb, w, h, t, s, st.wing);
+    if (!light) {
+      s.n = 0;
+      elevatorLines(s, af);
+      fill(fb, w, h, t, s, st.detail, 170);
+    }
     drawFuselage();
     drawWings();
   } else {
     drawWings();
     drawFuselage();
+  }
+
+  // The fuselage's shadow across the wing root on the side away from the sun:
+  // wider the lower the sun. Low-wing jets only (on high wings the wing is on top).
+  if (!highWing && model > 0.05f) {
+    s.n = 0;
+    float x0 = -sunSide * af.fuse, x1 = -sunSide * (af.fuse + af.fuse * (0.6f + 4 * len));
+    auto chordAt = [&](float x) { return af.rootChord + (af.tipChord - af.rootChord) * fabsf(x) / af.span; };
+    Poly& p = s.add();
+    pt(p, x0, wingLE(af, x0));
+    pt(p, x1, wingLE(af, x1));
+    pt(p, x1, wingLE(af, x1) + chordAt(x1));
+    pt(p, x0, wingLE(af, x0) + chordAt(x0));
+    fill(fb, w, h, t, s, st.shadow, (uint8_t)(90 * model));
+  }
+
+  // The fin and tail cone shade the tailplane on the side away from the sun.
+  // The fin is the tallest thing on the airframe, so its shadow reaches
+  // further out than the body's does on the wing. (A T-tail sits on top of the
+  // fin: nothing falls on it.)
+  if (!af.rearEngines && model > 0.05f) {
+    s.n = 0;
+    float x0 = -sunSide * af.fuse * 0.5f;
+    float reach = fminf(af.tailSpan, af.fuse * (1.4f + 7 * len));
+    float x1 = -sunSide * reach;
+    auto le = [&](float x) { return af.tailY + af.tailSweep * fabsf(x) / af.tailSpan; };
+    auto chordAt = [&](float x) { return af.tailRoot + (af.tailTip - af.tailRoot) * fabsf(x) / af.tailSpan; };
+    Poly& p = s.add();
+    // Narrower toward its tip (the fin tapers), offset aft a little.
+    float mid = (le(x1) + chordAt(x1) * 0.5f);
+    pt(p, x0, le(x0) + chordAt(x0) * 0.15f);
+    pt(p, x1, mid - chordAt(x1) * 0.2f);
+    pt(p, x1, mid + chordAt(x1) * 0.3f);
+    pt(p, x0, le(x0) + chordAt(x0));
+    fill(fb, w, h, t, s, st.shadow, (uint8_t)(110 * model));
   }
 
   if (af.rearEngines) {  // beside the fuselage, under the T-tail
@@ -614,6 +766,9 @@ void drawPlane(uint16_t* fb, int16_t w, int16_t h, float cx, float cy, float siz
     s.n = 0;
     wing(s, af.tailY, af.tailRoot, af.tailTip, af.tailSpan, af.tailSweep);
     fill(fb, w, h, t, s, st.wing);
+    s.n = 0;
+    elevatorLines(s, af);
+    fill(fb, w, h, t, s, st.detail, 170);
   }
 
   // Cockpit windows: a shallow chevron just behind the nose.
@@ -641,11 +796,32 @@ void drawPlane(uint16_t* fb, int16_t w, int16_t h, float cx, float cy, float siz
   if (s.n) fill(fb, w, h, t, s, st.dark, 180);
 
   // Fin, lit from the upper left like the shadow: the half facing away is darker.
-  float lightX = -t.s - t.c;  // screen-space "which side faces the light" for the fin's +x half
+  float lightX = -mx;  // the fin's +x half faces away from the sun when this is > 0
   s.n = 0;
   finHalf(s, af, -1);
   fill(fb, w, h, t, s, lightX > 0 ? shade565(st.fin, 150) : st.fin);
   s.n = 0;
   finHalf(s, af, 1);
   fill(fb, w, h, t, s, lightX > 0 ? st.fin : shade565(st.fin, 150));
+
+  // Navigation lights after dark: red on the left wingtip, green on the right,
+  // white on the tail, each with a little glow.
+  if (st.day < 0.6f && fam != PlaneFamily::Helicopter) {
+    uint8_t on = (uint8_t)(255 * fminf(1.0f, (0.6f - st.day) / 0.4f));
+    struct Nav {
+      float x, y;
+      uint16_t c;
+    } navs[] = {{-af.span, wingLE(af, af.span) + af.tipChord * .3f, 0xF8A3},
+                {af.span, wingLE(af, af.span) + af.tipChord * .3f, 0x3FA8},
+                {0, 1.0f, 0xFFFF}};
+    float r = fmaxf(.012f, 1.6f / t.scale);
+    for (const Nav& n : navs) {
+      s.n = 0;
+      ellipse(s, n.x, n.y, r * 2.6f, r * 2.6f, 12);
+      fill(fb, w, h, t, s, n.c, on / 5);
+      s.n = 0;
+      ellipse(s, n.x, n.y, r, r, 10);
+      fill(fb, w, h, t, s, n.c, on);
+    }
+  }
 }

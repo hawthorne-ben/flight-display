@@ -33,6 +33,7 @@ struct Flight {
   float distNm;       // from home
   float bearingDeg;   // from home to aircraft, 0 = north
   float lat, lon;     // aircraft position (NAN if unknown)
+  uint32_t posMs;     // millis() when that position was true (the feed's position age taken off)
   char category[3];   // ADS-B emitter category, "A3" = large, "A5" = heavy, "A1" = light
   uint16_t squawk;    // transponder code as written (7700 = 7700), 0 if none
   Notable notable;
@@ -51,13 +52,19 @@ struct Snapshot {
   Flight flights[MAX_FLIGHTS];  // [0] is the one to show, the rest by relevance
   uint8_t count;
   uint16_t totalInRange;        // airborne aircraft in the circle, may exceed count
+  uint16_t withDesc;            // of those, how many came with a type description
   bool ok;                      // last poll succeeded
   char error[48];               // why it didn't, when !ok
   uint32_t updatedMs;           // millis() of the last successful poll (0 = never)
 };
 
 void flightsBegin();
+// Latest cloud cover at home, 0-100 %, or -1 if unknown (not fetched yet, or stale).
+int weatherCloudCover();
 // millis() of the flight task's last completed poll attempt (success or not), 0 before the first.
 uint32_t flightsHeartbeatMs();
+// Quiet hours (screen dimmed, nobody watching): poll less often. A worth-a-look
+// flight still wakes the screen, at most QUIET_FETCH_INTERVAL_MS late.
+void flightsSetQuiet(bool quiet);
 // Copies the newest snapshot into `out` if it differs from `seenSeq`.
 bool flightsLatest(Snapshot& out, uint32_t& seenSeq);

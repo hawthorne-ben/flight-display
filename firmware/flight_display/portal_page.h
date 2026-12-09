@@ -41,7 +41,7 @@ button:disabled{opacity:.5}
 details{margin-top:14px}summary{font-size:13px;color:var(--muted);cursor:pointer}
 .val{float:right;color:var(--text)}
 .check{display:block;margin-top:14px;color:var(--text);font-size:15px}
-footer{text-align:center;font-size:12px;color:var(--muted);margin-top:24px}
+footer{text-align:center;font-size:12px;color:var(--muted);margin-top:24px}footer div{margin-top:6px}footer a{color:inherit}
 .hidden{display:none}
 </style></head><body><main>
 <h1>Flight Display</h1>
@@ -118,7 +118,9 @@ footer{text-align:center;font-size:12px;color:var(--muted);margin-top:24px}
 <div class="msg" id="prefMsg"></div>
 </section>
 
-<footer id="foot"></footer>
+<footer><div id="foot"></div><div id="sky"></div>
+<div>Ground imagery: <a href="https://s2maps.eu" target="_blank" rel="noopener">Sentinel-2 cloudless</a> by EOX IT Services GmbH
+(contains modified Copernicus Sentinel data 2023). Weather: <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a>.</div></footer>
 </main>
 <script>
 const $=id=>document.getElementById(id);
@@ -195,6 +197,10 @@ async function loadState(){
     $('brightDay').value=p.brightDay;$('brightNight').value=p.brightNight;$('quietMode').value=p.quietMode;
     $('quietStart').value=p.quietStart;$('quietEnd').value=p.quietEnd;$('notable').checked=p.notable;showBright();}
   $('foot').textContent='Firmware '+s.version+(s.ip?' · '+s.ip:'')+' · '+s.host+'.local';
+  const g=s.ground||{},sky=[];
+  if(g.want)sky.push(g.have>=g.want?'Satellite ground ready ('+g.have+' tiles)':g.full?'Satellite ground: flash full at '+g.have+' of '+g.want+' tiles':'Downloading satellite ground: '+g.have+' of '+g.want+' tiles');
+  if(s.cloudCover>=0)sky.push('cloud cover '+s.cloudCover+'%');
+  $('sky').textContent=sky.join(' · ');
   $('join').disabled=s.joining;
 }
 

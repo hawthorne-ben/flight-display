@@ -19,6 +19,7 @@
 #include "night.h"
 #include "portal.h"
 #include "settings.h"
+#include "sim.h"
 #include "ui.h"
 
 static Snapshot snap;      // what's on screen
@@ -92,6 +93,10 @@ static UiStatus readStatus() {
   Settings cfg = settingsGet();
   st.clock24 = cfg.clock24;
   st.units = cfg.units;
+  st.sunKnown = st.timeValid;
+  if (st.sunKnown) sunPosition(t, cfg.lat, cfg.lon, st.sunElevDeg, st.sunAzDeg);
+  st.cloudCover = weatherCloudCover();
+  simApplyStatus(st);  // serial debug: another time, sun or weather
   return st;
 }
 
@@ -100,7 +105,8 @@ static void updateNight(const UiStatus& st) {
   if (!st.timeValid) return;  // stay at day settings until the clock is known
   Settings cfg = settingsGet();
   bool wake = haveSnap && snap.count && snap.flights[0].notable != Notable::None;
-  look = nightLook(time(nullptr), st.now, cfg, wake);
+  look = nightLook(simTime(), st.now, cfg, wake);
+  flightsSetQuiet(look.quiet);
   if (look.brightness != lastBrightness) {
     displaySetBrightness(look.brightness);
     lastBrightness = look.brightness;
@@ -180,6 +186,7 @@ void setup() {
 
 void loop() {
   uint32_t now = millis();
+  simPoll();
   netLoop();
   portalLoop();
 
@@ -192,12 +199,18 @@ void loop() {
     lastNetVersion = netVersion();
     redraw = true;
   }
+  static uint32_t lastSim = 0;
+  bool simChanged = simVersion() != lastSim;
+  if (simChanged) {
+    lastSim = simVersion();
+    redraw = true;
+  }
   UiStatus st = readStatus();
   int minute = st.timeValid ? st.now.tm_hour * 60 + st.now.tm_min : -1;
   bool isNotable = haveSnap && snap.count && snap.flights[0].notable != Notable::None;
   bool settingsChanged = settingsVersion() != lastSettingsVersion;
   lastSettingsVersion = settingsVersion();
-  if (minute != lastMinute || isNotable != wasNotable || settingsChanged) {
+  if (minute != lastMinute || isNotable != wasNotable || settingsChanged || simChanged) {
     lastMinute = minute;
     updateNight(st);
     st.warmth = look.warmth;
@@ -230,9 +243,13 @@ void loop() {
   } else if (n.mode == NetMode::Setup) {
     if (redraw) uiRenderSetup(n, st);
   } else if (redraw || (!look.quiet && (int32_t)(now - nextFrameMs) >= 0)) {
-    nextFrameMs = now + 1000 / UI_FPS;
+    static Snapshot simSnap;  // large: static, not on the loop stack
+    const Snapshot* shown = simApplySnapshot(haveSnap ? &snap : nullptr, simSnap);
+    // Ground and clouds step once a second (smoother-looking than ~7 fps of
+    // 1-2 px moves, and far cheaper); only the loading animation runs at UI_FPS.
+    nextFrameMs = now + (shown ? SKY_STEP_MS : 1000 / UI_FPS);
     uint32_t t0 = millis();
-    uiRender(haveSnap ? &snap : nullptr, st, redraw);
+    uiRender(shown, st, redraw);
     frameMsTotal += millis() - t0;
     frames++;
   }

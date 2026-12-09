@@ -8,7 +8,7 @@
 static float rad(float d) { return d * (float)M_PI / 180.0f; }
 static float deg(float r) { return r * 180.0f / (float)M_PI; }
 
-float sunElevationDeg(time_t utc, double lat, double lon) {
+void sunPosition(time_t utc, double lat, double lon, float& elevDeg, float& azDeg) {
   double d = (utc - 946728000.0) / 86400.0;  // days since J2000.0 (2000-01-01 12:00 UTC)
   float g = rad(fmod(357.529 + 0.98560028 * d, 360.0));  // mean anomaly
   float q = fmod(280.459 + 0.98564736 * d, 360.0);       // mean longitude
@@ -19,7 +19,15 @@ float sunElevationDeg(time_t utc, double lat, double lon) {
   double gmst = fmod(18.697374558 + 24.06570982441908 * d, 24.0);
   float ha = rad(fmod(gmst * 15.0 + lon, 360.0)) - ra;   // local hour angle
   float la = rad(lat);
-  return deg(asinf(sinf(la) * sinf(dec) + cosf(la) * cosf(dec) * cosf(ha)));
+  elevDeg = deg(asinf(sinf(la) * sinf(dec) + cosf(la) * cosf(dec) * cosf(ha)));
+  float az = deg(atan2f(-sinf(ha), tanf(dec) * cosf(la) - sinf(la) * cosf(ha)));
+  azDeg = az < 0 ? az + 360 : az;
+}
+
+float sunElevationDeg(time_t utc, double lat, double lon) {
+  float el, az;
+  sunPosition(utc, lat, lon, el, az);
+  return el;
 }
 
 static bool inQuietHours(const Settings& c, int hour) {

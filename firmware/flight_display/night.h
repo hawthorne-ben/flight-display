@@ -6,6 +6,8 @@
 
 // Sun elevation above the horizon in degrees (NOAA low-precision formulas, ~0.5 deg).
 float sunElevationDeg(time_t utc, double lat, double lon);
+// Elevation and azimuth (degrees clockwise from north) together.
+void sunPosition(time_t utc, double lat, double lon, float& elevDeg, float& azDeg);
 
 struct NightLook {
   uint8_t brightness;  // backlight 0-255

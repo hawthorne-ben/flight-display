@@ -12,7 +12,8 @@
 #define DEFAULT_TZ "PST8PDT,M3.2.0,M11.1.0"
 
 // Wi-Fi recovery
-#define UI_FPS 10                // cloud animation; frames are ~panel-only pushes
+#define UI_FPS 10                // loading animation; frames are ~panel-only pushes
+#define SKY_STEP_MS 1000         // ground and clouds move this often once there's data
 #define WIFI_RETRY_MS 30000         // re-kick the station connection this often while it's down
 #define SETUP_AFTER_BOOT_MS 30000   // not online yet since boot: show setup this soon
 #define SETUP_AFTER_MS (5UL * 60 * 1000)  // was online, then lost it: wait longer (router reboots)
@@ -20,7 +21,8 @@
 #define JOIN_TIMEOUT_MS 20000       // how long to try new credentials from the setup page
 #define FACTORY_RESET_HOLD_MS 10000
 
-#define FETCH_INTERVAL_MS 15000  // adsb.lol poll period; be polite to the free API
+#define FETCH_INTERVAL_MS 15000  // feed poll period; be polite to the free API
+#define QUIET_FETCH_INTERVAL_MS 60000  // ...and during quiet hours
 #define MAX_FLIGHTS 6            // shown flight + best others, per snapshot
 #define MAX_TRACKED 40           // aircraft considered per poll (closest first)
 #define HOLD_MAX_MS 20000        // longest a new flight waits for its route/type before showing anyway
@@ -40,7 +42,7 @@
 #define COOLDOWN_MS (10UL * 60 * 1000)  // once rotated off, others go first for this long
 
 // Resilience
-#define FALLBACK_AFTER_FAILS 2           // adsb.lol failures in a row before also trying adsb.fi
+#define FALLBACK_AFTER_FAILS 2           // primary (adsb.fi) failures in a row before also trying adsb.lol
 #define MAX_BACKOFF_MS (5UL * 60 * 1000) // polling slows down to this on repeated failures / 429s
 #define LOOKUP_PAUSE_MS 60000            // adsbdb failing: skip route/type lookups for this long
 #define RESTART_AFTER_FAIL_MS (20UL * 60 * 1000)  // online but no data this long: reboot

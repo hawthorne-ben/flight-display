@@ -15,6 +15,8 @@ Settings settingsGet() {
   Settings s{};
   strcpy(s.ssid, "HomeNetwork");
   s.radiusNm = 6;
+  s.lat = 47.62;  // generic Seattle, matching make()
+  s.lon = -122.32;
   return s;
 }
 FakeSerial Serial;
@@ -177,6 +179,11 @@ int main(int argc, char** argv) {
   st.now.tm_mday = 8;
   st.now.tm_isdst = -1;
   st.nowMs = 1000;
+  // Default sky for the samples: a December afternoon under a full deck.
+  st.sunKnown = true;
+  st.sunElevDeg = 16;
+  st.sunAzDeg = 200;
+  st.cloudCover = 95;
 
   // South-flow arrivals into SEA pass overhead heading ~160, descending.
   render("01_alaska_arrival", one({"ASA331", "N915AK", "B39M", "Boeing 737 MAX 9", 4200, -900, 182, 1.8f, 305, 162,
@@ -210,6 +217,14 @@ int main(int argc, char** argv) {
     e.ok = true;
     e.updatedMs = 1000;
     render("11_clear_skies", e, st);
+    UiStatus clear = st;  // the same, on a clear afternoon: home from high up
+    clear.cloudCover = 5;
+    clear.sunElevDeg = 30;
+    clear.sunAzDeg = 210;
+    render("11b_nothing_nearby_clear", e, clear);
+    UiStatus partly = clear;
+    partly.cloudCover = 45;
+    render("11c_nothing_nearby_partly", e, partly);
   }
   {
     Snapshot s = one({"ASA331", "N915AK", "B39M", "Boeing 737 MAX 9", 4200, -900, 182, 1.8f, 305, 162,
@@ -259,6 +274,8 @@ int main(int argc, char** argv) {
     UiStatus night = st;
     night.now.tm_hour = 21;
     night.warmth = 1;
+    night.sunElevDeg = -25;
+    night.sunAzDeg = 20;
     render("22_night_warm", one({"DAL197", "N510DN", "A359", "Airbus A350-941", 5600, -1100, 205, 3.1f, 20, 160,
                                  "Delta Air Lines", "ICN", "Seoul", "SEA", "Seattle"}, 1), night);
   }
@@ -299,9 +316,112 @@ int main(int argc, char** argv) {
                                   165, "Air Transport International", "ANC", "Anchorage", "SEA", "Seattle"}, 1), st);
   render("30_unknown_operator", one({"XYZ204", "N204XY", "C56X", "Cessna Citation Excel", 11000, 1500, 280, 4.1f, 200,
                                      20, "", nullptr, nullptr, nullptr, nullptr}, 0), st);
+  // The sky: clear, broken and overcast, by day and by night, plus low sun.
+  {
+    struct SkyCase {
+      const char* name;
+      int cover;
+      float elev, az;
+    } cases[] = {
+        {"31_sky_overcast_day", 98, 18, 180},  {"32_sky_partly_day", 45, 18, 180},
+        {"33_sky_clear_day", 0, 18, 180},      {"34_sky_overcast_night", 98, -25, 20},
+        {"35_sky_partly_night", 45, -25, 20},  {"36_sky_clear_night", 0, -25, 20},
+        {"37_sky_sunset_overcast", 92, 1.5f, 235}, {"38_sky_sunset_partly", 45, 1.5f, 235},
+        {"39_sky_dusk", 60, -4, 245},
+    };
+    for (const SkyCase& k : cases) {
+      UiStatus sk = st;
+      sk.cloudCover = k.cover;
+      sk.sunElevDeg = k.elev;
+      sk.sunAzDeg = k.az;
+      sk.warmth = k.elev < -6 ? 1 : 0;
+      render(k.name, one({"ASA331", "N915AK", "B39M", "Boeing 737 MAX 9", 4200, -900, 182, 1.8f, 305, 162,
+                          "Alaska Airlines", "LAX", "Los Angeles", "SEA", "Seattle"}, 2), sk);
+    }
+  }
+
+  // Over places you'd know: a light, broken sky so the ground shows.
+  {
+    struct Place {
+      const char* name;
+      float lat, lon, track;
+    } places[] = {
+        {"40_over_space_needle", 47.6205f, -122.3493f, 162},
+        {"41_over_downtown_waterfront", 47.6062f, -122.3425f, 162},
+        {"42_over_lake_union", 47.6390f, -122.3340f, 162},
+        {"43_over_husky_stadium", 47.6503f, -122.3016f, 200},
+        {"44_over_sodo_stadiums", 47.5940f, -122.3320f, 162},
+        {"45_over_boeing_field", 47.5300f, -122.3020f, 135},
+        {"46_over_sea_runways", 47.4490f, -122.3093f, 162},
+        {"47_over_alki_point", 47.5763f, -122.4200f, 90},
+        {"48_over_mercer_island_i90", 47.5880f, -122.2450f, 270},
+    };
+    for (const Place& p : places) {
+      UiStatus sk = st;
+      sk.cloudCover = 20;
+      sk.sunElevDeg = 18;
+      sk.sunAzDeg = 180;
+      Snapshot snap = one({"ASA331", "N915AK", "B39M", "Boeing 737 MAX 9", 4200, -900, 182, 1.8f, 305, p.track,
+                           "Alaska Airlines", "LAX", "Los Angeles", "SEA", "Seattle"}, 2);
+      snap.flights[0].lat = p.lat;
+      snap.flights[0].lon = p.lon;
+      render(p.name, snap, sk);
+    }
+  }
+
+  // The same spot from different heights: the ground zooms with altitude.
+  {
+    struct Alt {
+      const char* name;
+      int alt;
+    } alts[] = {{"49_alt_1500ft_sodo", 1500}, {"50_alt_4000ft_sodo", 4000}, {"51_alt_12000ft_sodo", 12000},
+                {"52_alt_35000ft_sodo", 35000}};
+    for (const Alt& a : alts) {
+      UiStatus sk = st;
+      sk.cloudCover = 10;
+      sk.sunElevDeg = 40;
+      sk.sunAzDeg = 190;
+      Snapshot snap = one({"ASA331", "N915AK", "B39M", "Boeing 737 MAX 9", a.alt, -900, 182, 1.8f, 305, 162,
+                           "Alaska Airlines", "LAX", "Los Angeles", "SEA", "Seattle"}, 2);
+      snap.flights[0].lat = 47.5940f;
+      snap.flights[0].lon = -122.3320f;
+      render(a.name, snap, sk);
+    }
+  }
+
+  // Clear-sky ground shadows: where the sun puts them.
+  {
+    struct Sh {
+      const char* name;
+      int alt;
+      float elev, az;
+      int cover;
+    } shs[] = {{"53_shadow_summer_noon_3000ft", 3000, 62, 180, 0},
+               {"54_shadow_summer_afternoon_2000ft", 2000, 42, 245, 5},
+               {"55_shadow_summer_10000ft", 10000, 60, 160, 0},
+               {"56_shadow_winter_noon_4000ft_offscreen", 4000, 18, 180, 0},
+               {"57_shadow_overcast_cloud_tops", 4000, 18, 180, 95}};
+    for (const Sh& h : shs) {
+      UiStatus sk = st;
+      sk.cloudCover = h.cover;
+      sk.sunElevDeg = h.elev;
+      sk.sunAzDeg = h.az;
+      Snapshot snap = one({"ASA331", "N915AK", "B39M", "Boeing 737 MAX 9", h.alt, -900, 182, 1.8f, 305, 162,
+                           "Alaska Airlines", "LAX", "Los Angeles", "SEA", "Seattle"}, 2);
+      snap.flights[0].lat = 47.5940f;
+      snap.flights[0].lon = -122.3320f;
+      render(h.name, snap, sk);
+    }
+  }
+
   UiStatus off = st;
   off.wifi = false;
   outName = "14_connecting.ppm";
+  uiRender(nullptr, off, true);
+  off.cloudCover = 20;
+  off.sunElevDeg = 30;
+  off.sunAzDeg = 210;
+  outName = "14b_connecting_clear.ppm";
   uiRender(nullptr, off, true);
 }
 

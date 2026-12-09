@@ -14,6 +14,11 @@ struct UiStatus {
   float warmth;      // 0 = day palette, 1 = full night warm shift
   bool clock24;      // settings page preferences
   uint8_t units;     // UNITS_* from settings.h
+  // The sky behind the plane: sun position (when the clock and location are
+  // known) and cloud cover from the weather, 0-100 or -1 if unknown.
+  bool sunKnown;
+  float sunElevDeg, sunAzDeg;
+  int8_t cloudCover;
 };
 
 bool uiBegin();

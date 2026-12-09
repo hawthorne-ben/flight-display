@@ -11,6 +11,7 @@
 #include "geo.h"
 #include "planes.h"
 #include "seen.h"
+#include "ground.h"
 #include "settings.h"
 
 static SemaphoreHandle_t lock;
@@ -74,23 +75,47 @@ static void insertByDistance(Flight* list, uint8_t& count, uint8_t cap, const Fl
   if (count < cap) count++;
 }
 
-// Same readsb-style JSON from both: adsb.lol is primary, adsb.fi the fallback.
+// Same readsb-style JSON from both: adsb.fi is primary, adsb.lol the fallback.
+// adsb.lol allows only 500 requests per IP per rolling 24 h (its
+// X-RateLimit headers), about 2 hours of polling, so it's the backup.
 struct Source {
   const char* name;
   const char* fmt;  // lat, lon, radius
 };
 static const Source kSources[] = {
-    {"adsb.lol", "https://api.adsb.lol/v2/point/%.4f/%.4f/%d"},
     {"adsb.fi", "https://opendata.adsb.fi/api/v3/lat/%.4f/lon/%.4f/dist/%d"},
+    {"adsb.lol", "https://api.adsb.lol/v2/point/%.4f/%.4f/%d"},
 };
 
 // Fills seenNow/seenCount and s.totalInRange. On failure sets s.error and
 // returns the HTTP status (or -1/-2, see getJson); the caller keeps its previous list.
+// "BOEING 737 MAX 9" -> "Boeing 737 MAX 9": words of 4+ letters in title case;
+// short ones (MAX, ATR, ERJ) and anything with digits stay as they are.
+static void typeTitle(const char* in, char* out, size_t n) {
+  size_t o = 0;
+  const char* p = in;
+  while (*p && o + 1 < n) {
+    const char* w = p;
+    while (*p && *p != ' ') p++;
+    size_t len = p - w;
+    bool alpha = true, upper = true;
+    for (size_t i = 0; i < len; i++) {
+      if (!isalpha((unsigned char)w[i])) alpha = false;
+      if (islower((unsigned char)w[i])) upper = false;
+    }
+    bool title = alpha && upper && len >= 4;
+    for (size_t i = 0; i < len && o + 1 < n; i++)
+      out[o++] = title && i ? (char)tolower((unsigned char)w[i]) : w[i];
+    while (*p == ' ' && o + 1 < n) out[o++] = *p++;
+  }
+  out[o] = 0;
+}
+
 static int fetchAircraft(const Source& src, Snapshot& s, uint32_t& retryAfterS) {
   static JsonDocument filter;
   if (filter.isNull()) {
     for (const char* k : {"hex", "flight", "r", "t", "alt_baro", "baro_rate", "gs", "track", "dst", "dir", "lat",
-                          "lon", "category", "squawk", "emergency", "dbFlags"}) {
+                          "lon", "seen_pos", "desc", "category", "squawk", "emergency", "dbFlags"}) {
       filter["ac"][0][k] = true;
     }
   }
@@ -110,6 +135,7 @@ static int fetchAircraft(const Source& src, Snapshot& s, uint32_t& retryAfterS) 
 
   seenCount = 0;
   s.totalInRange = 0;
+  s.withDesc = 0;
   for (JsonObject a : doc["ac"].as<JsonArray>()) {
     JsonVariant alt = a["alt_baro"];
     if (!alt.is<float>() || !a["dst"].is<float>()) continue;  // "ground", or no position
@@ -131,6 +157,7 @@ static int fetchAircraft(const Source& src, Snapshot& s, uint32_t& retryAfterS) 
     f.bearingDeg = a["dir"] | 0.0f;
     f.lat = a["lat"] | NAN;
     f.lon = a["lon"] | NAN;
+    f.posMs = millis() - (uint32_t)((a["seen_pos"] | 0.0f) * 1000);
     copyStr(f.category, sizeof f.category, a["category"] | "");
     f.squawk = (uint16_t)atoi(a["squawk"] | "0");
     const char* em = a["emergency"] | "none";
@@ -141,6 +168,15 @@ static int fetchAircraft(const Source& src, Snapshot& s, uint32_t& retryAfterS) 
     else if (flags & 1) f.notable = Notable::Military;
     else if (flags & 2) f.notable = Notable::Unusual;
     f.originLat = f.originLon = f.destLat = f.destLon = NAN;
+    // The feed's own type description ("BOEING 737 MAX 9") saves an adsbdb
+    // lookup per airframe; adsbdb only for the ones without it.
+    if (const char* desc = a["desc"]) {
+      if (*desc) {
+        typeTitle(desc, f.typeName, sizeof f.typeName);
+        f.type = Lookup::Known;
+        s.withDesc++;
+      }
+    }
     insertByDistance(seenNow, seenCount, MAX_TRACKED, f);
   }
   return 200;
@@ -270,6 +306,18 @@ static const RouteEntry* lookupRoute(const char* cs) {
   vrs.oLat = vrs.dLat = NAN;
   int vcode = vrsRoute(cs, vrs);
   bool vrsLeg = vcode == 200 && *vrs.origin;
+
+  // adsb.lol has the route and we know the airline: no need to ask adsbdb.
+  const Airline* al = airlineFor(cs);
+  if (vrsLeg && al) {
+    RouteEntry& r = newRoute(cs);
+    r = vrs;
+    r.used = r.known = true;
+    r.at = millis();
+    copyStr(r.callsign, sizeof r.callsign, cs);
+    copyStr(r.airline, sizeof r.airline, al->name);
+    return &r;
+  }
 
   char url[80];
   snprintf(url, sizeof url, "https://api.adsbdb.com/v0/callsign/%s", cs);
@@ -629,9 +677,12 @@ static void startClock() {
 static volatile uint32_t heartbeatMs;
 uint32_t flightsHeartbeatMs() { return heartbeatMs; }
 
-// One poll: adsb.lol, falling back to adsb.fi after repeated failures. Returns
+// One poll: adsb.fi, falling back to adsb.lol after repeated failures. Returns
 // the delay before the next one: the normal interval, or longer while sources
 // are failing or rate limiting (doubling, or as long as Retry-After asks).
+static volatile bool quiet;
+void flightsSetQuiet(bool q) { quiet = q; }
+
 static uint32_t pollOnce() {
   static uint8_t failStreak;
   static uint32_t lastOkMs;
@@ -639,8 +690,8 @@ static uint32_t pollOnce() {
 
   static Snapshot next;
   next = Snapshot{};
-  // After FALLBACK_AFTER_FAILS adsb.lol failures in a row, try adsb.fi; once
-  // that works, lead with it for a while before giving adsb.lol another go.
+  // After FALLBACK_AFTER_FAILS primary failures in a row, try the fallback; once
+  // that works, lead with it for a while before giving the primary another go.
   static uint8_t primaryFails;
   static uint32_t fallbackUntil;
   bool fallbackFirst = fallbackUntil && (int32_t)(millis() - fallbackUntil) < 0;
@@ -693,15 +744,48 @@ static uint32_t pollOnce() {
       ESP.restart();
     }
   }
-  Serial.printf("poll: %s (%s), %u in range, %u shown, %lu ms\n", work.ok ? "ok" : work.error, from,
-                work.totalInRange, work.count, (unsigned long)(millis() - start));
+  Serial.printf("poll: %s (%s), %u in range, %u shown, %u with type, %lu ms%s\n", work.ok ? "ok" : work.error, from,
+                work.totalInRange, work.count, next.withDesc, (unsigned long)(millis() - start), quiet ? ", quiet" : "");
 
-  uint32_t wait = FETCH_INTERVAL_MS;
+  uint32_t wait = quiet ? QUIET_FETCH_INTERVAL_MS : FETCH_INTERVAL_MS;
   if (failStreak > 1) wait = FETCH_INTERVAL_MS << (failStreak - 1 < 5 ? failStreak - 1 : 5);
   if (retryAfterS * 1000 > wait) wait = retryAfterS * 1000;
   if (wait > MAX_BACKOFF_MS) wait = MAX_BACKOFF_MS;
   if (!lastOkMs) lastOkMs = start;  // count the restart timer from the first attempt
   return wait;
+}
+
+// ---------------------------------------------------------------- weather
+// Cloud cover for the sky behind the plane (Open-Meteo, no key), every 15 min.
+// Location rounded to ~1 km: plenty for clouds.
+static volatile int8_t cloudCover = -1;
+static volatile uint32_t cloudCoverMs;
+static uint32_t weatherNextMs;
+
+static void pollWeather() {
+  uint32_t now = millis();
+  if (weatherNextMs && (int32_t)(now - weatherNextMs) < 0) return;
+  Settings cfg = settingsGet();
+  char url[160];
+  snprintf(url, sizeof url, "https://api.open-meteo.com/v1/forecast?latitude=%.2f&longitude=%.2f&current=cloud_cover",
+           cfg.lat, cfg.lon);
+  JsonDocument doc;
+  int code = getJson(url, doc, nullptr);
+  if (code == 200 && doc["current"]["cloud_cover"].is<int>()) {
+    int c = doc["current"]["cloud_cover"];
+    cloudCover = c < 0 ? 0 : c > 100 ? 100 : c;
+    cloudCoverMs = now;
+    weatherNextMs = now + 15 * 60 * 1000UL;
+    Serial.printf("weather: cloud cover %d%%\n", (int)cloudCover);
+  } else {
+    weatherNextMs = now + 2 * 60 * 1000UL;  // retry sooner
+    Serial.printf("weather: failed (%d)\n", code);
+  }
+}
+
+int weatherCloudCover() {
+  if (cloudCover < 0 || millis() - cloudCoverMs > 3 * 3600 * 1000UL) return -1;  // stale after 3 h
+  return cloudCover;
 }
 
 static void fetchTask(void*) {
@@ -714,6 +798,10 @@ static void fetchTask(void*) {
     startClock();
     uint32_t start = millis();
     uint32_t wait = pollOnce();
+    heartbeatMs = millis();
+    pollWeather();
+    heartbeatMs = millis();
+    groundDownloadStep();  // a few satellite tiles at a time until home is covered
     heartbeatMs = millis();
     while (millis() - start < wait) {  // in steps, so the heartbeat shows we're alive while backing off
       vTaskDelay(pdMS_TO_TICKS(1000));

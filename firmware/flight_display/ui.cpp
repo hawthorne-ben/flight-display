@@ -14,6 +14,7 @@
 #include "logos.h"
 #include "planes.h"
 #include "qrcode.h"
+#include "ground.h"
 #include "settings.h"
 
 // Vertex's type pairing: Crimson Pro for words, JetBrains Mono for numbers and labels.
@@ -185,28 +186,131 @@ static void clockText(const struct tm& t, bool clock24, char* out, size_t n, con
   }
 }
 
+// Bottom right of the text column, with a dot to its left when offline (red)
+// or the data is stale (amber).
 static void drawClock(const Snapshot* s, const UiStatus& st) {
-  int16_t x = MARGIN, y = 44;
+  constexpr int16_t y = 302;
+  int16_t x = RIGHT;
   if (st.timeValid) {
     char t[8];
     const char* ampm;
     clockText(st.now, st.clock24, t, sizeof t, &ampm);
-    x = drawText(x, y, &SerifMed30, TEXT, t);
-    if (*ampm) x = drawText(x + 6, y, &Mono12, MUTED, ampm);
+    if (*ampm) x -= textWidth(&Mono16, ampm) + 6;
+    x -= textWidth(&SerifMed30, t);
+    int16_t e = drawText(x, y, &SerifMed30, TEXT, t);
+    if (*ampm) drawText(e + 6, y, &Mono16, MUTED, ampm);
   } else {
-    x = drawText(x, y, &SerifMed30, MUTED, "--:--");
+    x -= textWidth(&SerifMed30, "--:--");
+    drawText(x, y, &SerifMed30, MUTED, "--:--");
   }
   uint16_t dot = 0;
   if (!st.wifi) dot = BAD;
   else if (s && (!s->ok || st.nowMs - s->updatedMs > STALE_AFTER_MS)) dot = ACCENT;
-  if (dot) c->fillCircle(x + 10, y - 5, 3, dot);
+  if (dot) c->fillCircle(x - 10, y - 10, 3, dot);
 }
 
-static constexpr float HEADING_LOADER = 35;
-static constexpr int16_t RING_CX = PANEL_W / 2, RING_CY = 176, RING_R = 80;
+// The plane sits in the middle of the sky panel; the ground under it is where it is.
+static constexpr int16_t PLANE_CX = PANEL_W / 2, PLANE_CY = SCREEN_H / 2;
+static constexpr float PLANE_PX = 193;  // the largest airframe's span or length; smaller types scale down
+static constexpr float PLANE_MAX_PX = PANEL_W - 2 * 8;  // ...but never wider than the panel, less margins
 
-// Far deck dim and dense, near deck brighter and broken, so the gaps show depth.
-static const CloudLook kClouds{PANEL, rgb(44, 48, 57), rgb(88, 94, 108), 0.62f, 0.42f};
+// The sky for this frame, from the status: the real sun and cloud cover. Without
+// a clock, mid-morning; without a forecast, a broken deck (Seattle's usual).
+static SkyLook sky{0.7f, 30, 160};
+static float day = 1;
+static void setSky(const UiStatus& st) {
+  sky.cover = st.cloudCover >= 0 ? st.cloudCover / 100.0f : 0.7f;
+  sky.sunElevDeg = st.sunKnown ? st.sunElevDeg : 30;
+  sky.sunAzDeg = st.sunKnown ? st.sunAzDeg : 160;
+  day = skyDayness(sky.sunElevDeg);
+}
+
+// Plane colours lit for the time of day: full in daylight, down to about
+// two-thirds at night (seen by town light from below the deck), with the drop
+// shadow and modelling from the sun.
+static uint16_t dim565(uint16_t c, float k) {
+  int r = (c >> 11) * k, g = ((c >> 5) & 63) * k, b = (c & 31) * k;
+  return (uint16_t)(r << 11 | g << 5 | b);
+}
+static uint16_t warm565(uint16_t c, float t) {  // toward (255, 196, 140)
+  int r = c >> 11, g = (c >> 5) & 63, b = c & 31;
+  r += (31 - r) * t;
+  g += (49 - g) * t;
+  b += (17 - b) * t;
+  return (uint16_t)(r << 11 | g << 5 | b);
+}
+static PlaneStyle planeStyle(uint16_t fin) {
+  float k = 0.66f + 0.34f * day;  // at night still clearly a plane, just not sunlit
+  // Golden hour: the top surfaces pick up the low sun's colour.
+  float el = sky.sunElevDeg;
+  float gold = fmaxf(0, fminf(1, (el + 4) / 5)) * fmaxf(0, fminf(1, 1 - (el - 2) / 12));
+  auto lit = [&](uint16_t c) { return warm565(dim565(c, k), gold * 0.35f); };
+  // Shadows fall on cloud or haze: cool and translucent, not black.
+  uint16_t shadow = gold > 0.3f ? rgb(52, 36, 64) : rgb(30, 36, 52);
+  PlaneStyle s{lit(PLANE), lit(PLANE_WING), dim565(PLANE_DETAIL, k), PLANE_DARK,
+               lit(0xFFFF), shadow, dim565(fin, 0.5f + 0.5f * day)};
+  float az = sky.sunAzDeg * (float)M_PI / 180.0f;
+  s.sunX = sinf(az);
+  s.sunY = -cosf(az);
+  s.sunElevDeg = sky.sunElevDeg;
+  s.day = day;
+  return s;
+}
+// Sprite cache key for the light: changes when the sun moves ~10 degrees or day/night shifts.
+static uint32_t lightKey() {
+  return (uint32_t)lroundf(sky.sunAzDeg / 10) * 977 + (uint32_t)lroundf(sky.sunElevDeg / 3 + 40) * 31 +
+         (uint32_t)lroundf(day * 8);
+}
+
+// A soft dark glow a few px wide behind the plane, so its outline separates
+// from bright cloud and roofs without a drawn line. Built once per sprite
+// render (not per frame) from the solid part only, so the soft cloud-top
+// shadow doesn't get one.
+static uint8_t* glowTmp;
+static void glowSprite(uint16_t* px, uint8_t* alpha, int n) {
+  if (!glowTmp) glowTmp = (uint8_t*)malloc(240 * 240);
+  if (!glowTmp || n > 240) return;
+  uint8_t* m = glowTmp;
+  for (int i = 0; i < n * n; i++) m[i] = alpha[i] >= 160 ? 255 : 0;
+  // Box blur radius 2, twice each way: a ~4 px soft falloff.
+  static uint8_t line[240];
+  const int r = 2, w = 2 * r + 1;
+  for (int pass = 0; pass < 2; pass++) {
+    for (int y = 0; y < n; y++) {
+      uint8_t* row = m + y * n;
+      int sum = 0;
+      for (int x = -r; x <= r; x++) sum += (x >= 0 && x < n) ? row[x] : 0;
+      for (int x = 0; x < n; x++) {
+        line[x] = sum / w;
+        int out = x - r, in = x + r + 1;
+        sum += (in < n ? row[in] : 0) - (out >= 0 ? row[out] : 0);
+      }
+      memcpy(row, line, n);
+    }
+    for (int x = 0; x < n; x++) {
+      int sum = 0;
+      for (int y = -r; y <= r; y++) sum += (y >= 0 && y < n) ? m[y * n + x] : 0;
+      for (int y = 0; y < n; y++) {
+        line[y] = sum / w;
+        int out = y - r, in = y + r + 1;
+        sum += (in < n ? m[in * n + x] : 0) - (out >= 0 ? m[out * n + x] : 0);
+      }
+      for (int y = 0; y < n; y++) m[y * n + x] = line[y];
+    }
+  }
+  // Under the plane: a dark cool tint at up to ~45%, by day; little at night,
+  // when the ground is already dark.
+  const int peak = (int)(45 + 70 * day);
+  const uint16_t er = 2, eg = 3, eb = 4;  // cool near-black (565 units)
+  for (int i = 0; i < n * n; i++) {
+    int add = m[i] * peak / 255 * (255 - alpha[i]) / 255;
+    if (add <= 0) continue;
+    uint16_t c = px[i];
+    int rr = (c >> 11) + er * add / 255, gg = ((c >> 5) & 63) + eg * add / 255, bb = (c & 31) + eb * add / 255;
+    px[i] = (uint16_t)((rr > 31 ? 31 : rr) << 11 | (gg > 63 ? 63 : gg) << 5 | (bb > 31 ? 31 : bb));
+    alpha[i] = (uint8_t)(alpha[i] + add);
+  }
+}
 
 // Plane sprites, rendered once and pasted every frame (re-rendering the vector
 // plane each frame is too slow on the Feather). Premultiplied colour + coverage.
@@ -228,21 +332,135 @@ struct Sprite {
     memset(px, 0, size * size * sizeof(uint16_t));
     memset(alpha, 0, size * size);
     drawPlane(px, size, size, size / 2.0f, size / 2.0f, sz, track, type, style, alpha);
+    glowSprite(px, alpha, size);
   }
   void paste(int16_t cx, int16_t cy) {
     if (px) spriteComposite(c->getBuffer(), SCREEN_W, PANEL_W, SCREEN_H, cx - size / 2, cy - size / 2, px, alpha, size, size);
   }
 };
-static Sprite heroSprite, loaderSprite;
+static Sprite heroSprite, shadowSprite;
 
-// Panel background with the cloud deck drifting `driftDeg` at `pxPerSec`.
+// Where the plane's shadow falls on the ground, in screen px from the plane, and
+// how it looks. Under a cloud deck it falls on the cloud tops instead, just
+// below the plane (drawPlane does that one). Physics: the shadow lies
+// altitude / tan(sun elevation) away from the sun; the sun's disc (0.53 deg)
+// blurs it by 0.0093 x the slant distance, so from high up it's a faint smudge.
+// Drawn 5x its true size and sharper than the physics, or it would be a faint
+// smudge a few pixels across.
+static float groundZoom(int32_t altFt);
+struct GroundShadow {
+  bool on;
+  float dx, dy, size, blur;
+  uint8_t opacity;
+};
+static GroundShadow groundShadow(const Flight& f, const PlaneType& type) {
+  GroundShadow g{};
+  if (sky.cover >= 0.5f || isnan(f.lat) || f.altFt <= 0 || sky.sunElevDeg < 4 || day < 0.5f) return g;
+  const float el = sky.sunElevDeg * (float)M_PI / 180.0f, az = sky.sunAzDeg * (float)M_PI / 180.0f;
+  const float altM = f.altFt * 0.3048f;
+  const float mpp = groundMetresPerLayerPx(f.lat) / groundZoom(f.altFt);  // metres per screen px
+  const float dist = altM / tanf(el) / mpp;
+  const float spanM = fmaxf(type.lengthM, type.spanM);
+  const float penM = altM / sinf(el) * 0.0093f;
+  g.dx = -sinf(az) * dist;
+  g.dy = cosf(az) * dist;
+  g.size = fmaxf(10, 5 * spanM / mpp);
+  g.blur = fminf(g.size / 12, fmaxf(0.6f, penM / mpp));
+  // Fainter as the penumbra swamps the outline; fainter with thin cloud about.
+  float k = spanM / (spanM + penM) * (1 - sky.cover * 1.2f) * day;
+  g.opacity = (uint8_t)fmaxf(0, fminf(200, 270 * k));
+  g.on = g.opacity > 12;
+  return g;
+}
+
+// The ground under the ring's centre: the shown plane's real position, carried
+// forward between polls by its speed and track; home when there's no plane.
+// Small corrections ease in; a new plane is a cut. Zoom follows altitude, like
+// looking down from it: close at 2,000 ft, the city at 10,000 ft. In steps of
+// ~9% (each redraws the ground), so a descent zooms in a notch at a time.
+static constexpr float HOME_ZOOM = 0.36f;  // the widest the tile cache can hold
+static float groundZoom(int32_t altFt) {
+  float s = altFt > 0 ? powf(4000.0f / altFt, 0.75f) : 1.8f;
+  s = s < 0.36f ? 0.36f : s > 1.8f ? 1.8f : s;  // widest: ~4 tiles across, what the tile cache holds
+  return exp2f(roundf(log2f(s) * 8) / 8);
+}
+static float groundPxPerSec;  // how fast the ground passes, for the cloud deck's speed
+static void placeGround(const Snapshot* s, const UiStatus& st) {
+  static double curX, curY;
+  static bool placed;
+  static uint32_t lastMs;
+  static float lastZoom;
+  static char lastHex[8];
+  double x, y;
+  float zoom = 1;
+  float vx = 0, vy = 0;  // ground motion, screen px per second
+  groundPxPerSec = 0;
+  const Flight* f = s && s->count && !isnan(s->flights[0].lat) ? &s->flights[0] : nullptr;
+  if (f) {
+    zoom = groundZoom(f->altFt);
+    groundLayerPx(f->lat, f->lon, x, y);
+    x *= zoom;
+    y *= zoom;
+    float mpp = groundMetresPerLayerPx(f->lat) / zoom;
+    groundPxPerSec = f->speedKt * 0.5144f / mpp;
+    float a = f->trackDeg * (float)M_PI / 180.0f;
+    vx = sinf(a) * groundPxPerSec;
+    vy = -cosf(a) * groundPxPerSec;
+    // Carry the reported position forward to now, from when it was true.
+    float dt = (int32_t)(st.nowMs - f->posMs) / 1000.0f;
+    dt = dt < 0 ? 0 : dt > 60 ? 60 : dt;
+    x += vx * dt;
+    y += vy * dt;
+  } else {
+    // No plane (nothing nearby, an error, still loading): home, zoomed out far
+    // enough to recognise the neighbourhood.
+    Settings cfg = settingsGet();
+    zoom = HOME_ZOOM;
+    groundLayerPx(cfg.lat, cfg.lon, x, y);
+    x *= zoom;
+    y *= zoom;
+  }
+  x -= PLANE_CX;
+  y -= PLANE_CY;
+  float fdt = placed ? (st.nowMs - lastMs) / 1000.0f : 0;
+  fdt = fdt < 0 ? 0 : fdt > 1 ? 1 : fdt;
+  lastMs = st.nowMs;
+  const char* hex = f ? f->hex : "";
+  if (!placed || zoom != lastZoom || strcmp(hex, lastHex) || fabs(x - curX) > 80 || fabs(y - curY) > 80) {
+    // New plane, new zoom, or way off: cut.
+    curX = x;
+    curY = y;
+    placed = true;
+    lastZoom = zoom;
+    strlcpy(lastHex, hex, sizeof lastHex);
+  } else {
+    // Glide at the plane's own speed, and work off any error (a fresher
+    // position from the feed, a turn) over about 3 s, never moving backwards:
+    // a correction speeds the ground up or slows it, it doesn't lurch.
+    double px = curX + vx * fdt, py = curY + vy * fdt;
+    float k = fminf(1.0f, fdt / 3.0f);
+    double nx = px + (x - px) * k, ny = py + (y - py) * k;
+    if (groundPxPerSec > 0) {
+      float ux = vx / groundPxPerSec, uy = vy / groundPxPerSec;
+      double along = (nx - curX) * ux + (ny - curY) * uy, minAlong = 0.4 * groundPxPerSec * fdt;
+      if (along < minAlong) {
+        nx += (minAlong - along) * ux;
+        ny += (minAlong - along) * uy;
+      }
+    }
+    curX = nx;
+    curY = ny;
+  }
+  cloudsSetGround(curX, curY, zoom);  // frames come once a second (SKY_STEP_MS)
+}
+
+// Panel background: the ground under the plane, the cloud deck drifting
+// `driftDeg` at `pxPerSec` (closer than the ground, so faster across it).
 static void drawPanel(const Snapshot* s, const UiStatus& st, float driftDeg, float pxPerSec) {
+  placeGround(s, st);
+  if (groundPxPerSec > 0) pxPerSec = fmaxf(3, groundPxPerSec * 1.6f);
   cloudsStep(st.nowMs, driftDeg, pxPerSec);
-  cloudsDraw(c->getBuffer(), SCREEN_W, 0, 0, PANEL_W, SCREEN_H, kClouds);
-  drawClock(s, st);
-  // Compass ring the aircraft sits in: north tick at the top.
-  c->drawCircle(RING_CX, RING_CY, RING_R, DIVIDER);
-  c->drawFastVLine(RING_CX, RING_CY - RING_R - 4, 9, MUTED);
+  cloudsDraw(c->getBuffer(), SCREEN_W, 0, 0, PANEL_W, SCREEN_H, sky);
 }
 
 // Logo tile from flash; if there isn't one, a brand-colour tile with the IATA code.
@@ -280,25 +498,40 @@ static const char* displayName(const Flight& f) {
 // ---------------------------------------------------------------- flight screen
 
 static void drawAircraft(const Flight& f, const Brand& b) {
-  PlaneStyle style{PLANE, PLANE_WING, PLANE_DETAIL, PLANE_DARK, 0xFFFF, PLANE_SHADOW, b.accent};
+  PlaneStyle style = planeStyle(b.accent);
   // Real proportions for the type, and real relative size: a Cessna draws at about
   // half the size of a 777. No type (common for ground-radar relays): guessed from speed.
   PlaneType type = planeType(f.typeCode, f.speedKt);
   uint32_t typeHash = 0;
   for (const char* p = f.typeCode; *p; p++) typeHash = typeHash * 31 + (uint8_t)*p;
-  uint32_t key = 1 + ((uint32_t)type.family << 28 ^ typeHash << 20 ^ (uint32_t)lroundf(f.trackDeg) << 8 ^ b.accent);
-  heroSprite.render(key, RING_R * 1.62f * planeSizeFrac(type), f.trackDeg, type, style);
-  heroSprite.paste(RING_CX, RING_CY);
-
-  // Where to look: a dot on the ring at the bearing from home.
-  float a = f.bearingDeg * (float)M_PI / 180.0f;
-  c->fillCircle(RING_CX + lroundf(RING_R * sinf(a)), RING_CY - lroundf(RING_R * cosf(a)), 4, b.accent);
-
-  // Type designator and registration under the ring.
-  char line[24];
-  if (*f.typeCode && *f.reg) snprintf(line, sizeof line, "%s " AA_DOT " %s", f.typeCode, f.reg);
-  else snprintf(line, sizeof line, "%s", *f.typeCode ? f.typeCode : f.reg);
-  drawCenteredIn(0, PANEL_W, 300, &Mono12, MUTED, line);
+  uint32_t key = 1 + ((uint32_t)type.family << 28 ^ typeHash << 20 ^ (uint32_t)lroundf(f.trackDeg) << 8 ^ b.accent ^
+                      lightKey() * 2654435761u);
+  // Clear sky: the shadow lies on the ground where the sun puts it, often off
+  // the panel. Cloudy: on the cloud tops just below the plane, drawn with it.
+  GroundShadow gs = groundShadow(f, type);
+  style.castShadow = !gs.on && sky.cover >= 0.5f;
+  key ^= style.castShadow ? 0x5A5A5A5Au : 0;
+  if (gs.on) {
+    int16_t sx = PLANE_CX + (int16_t)lroundf(gs.dx), sy = PLANE_CY + (int16_t)lroundf(gs.dy);
+    int16_t half = shadowSprite.size / 2;
+    if (sx > -half && sx < PANEL_W + half && sy > -half && sy < SCREEN_H + half) {
+      uint32_t skey = 1 + ((uint32_t)lroundf(gs.size * 4) << 20 ^ (uint32_t)lroundf(f.trackDeg) << 8 ^
+                           (uint32_t)lroundf(gs.blur * 4) ^ typeHash * 2654435761u);
+      if (skey != shadowSprite.key && shadowSprite.px) {
+        shadowSprite.key = skey;
+        memset(shadowSprite.px, 0, shadowSprite.size * shadowSprite.size * sizeof(uint16_t));
+        memset(shadowSprite.alpha, 0, shadowSprite.size * shadowSprite.size);
+        if (!drawPlaneFootprint(shadowSprite.alpha, shadowSprite.px, shadowSprite.size, shadowSprite.size,
+                                fminf(gs.size, shadowSprite.size - 4 * gs.blur - 2), f.trackDeg, type, gs.blur))
+          shadowSprite.key = 0;
+      }
+      if (shadowSprite.key == skey)
+        shadowComposite(c->getBuffer(), SCREEN_W, PANEL_W, SCREEN_H, sx, sy, shadowSprite.alpha, shadowSprite.size,
+                        shadowSprite.size, rgb(12, 16, 26), gs.opacity);
+    }
+  }
+  heroSprite.render(key, fminf(PLANE_MAX_PX, PLANE_PX * planeSizeFrac(type)), f.trackDeg, type, style);
+  heroSprite.paste(PLANE_CX, PLANE_CY);
 }
 
 static void drawIdentity(const Flight& f, const Brand& b) {
@@ -573,30 +806,15 @@ static void drawStats(const Flight& f, const Brand& b, uint8_t units) {
   drawDirArrow(x + 16, y2 - 6, 18, f.bearingDeg, b.accent);
 }
 
-static void drawOthers(const Snapshot& s, uint8_t units) {
-  uint8_t others = s.count > 3 ? 2 : s.count - 1;
-  if (!others) return;
-  char line[96] = "ALSO  ", num[16], part[32];
-  for (uint8_t i = 0; i < others; i++) {
-    const Flight& f = s.flights[1 + i];
-    flightNumber(displayName(f), num, sizeof num);
-    snprintf(part, sizeof part, "%s%s %.1f%s", i ? "  " AA_DOT "  " : "", num, distIn(f.distNm, units),
-             distUnit(units));
-    strlcat(line, part, sizeof line);
-  }
-  drawFitted(COL_X, 300, &Mono12, MUTED, line, COL_W);
-}
 
-// Loading: a small jet crosses the ring on a loop while the deck streams past,
-// with lamp-style status: animated dots and pips for Wi-Fi, clock, flights.
+// Loading: a 747, nose up and still, over home while the deck drifts past.
 static void drawLoaderPlane(const UiStatus& st) {
-  constexpr uint32_t LOOP_MS = 9000;
-  float p = (st.nowMs % LOOP_MS) / (float)LOOP_MS;  // 0..1 along the path
-  float a = HEADING_LOADER * (float)M_PI / 180.0f, len = 300;
-  float x = RING_CX + sinf(a) * (p - 0.5f) * len, y = RING_CY - cosf(a) * (p - 0.5f) * len;
-  PlaneStyle style{PLANE, PLANE_WING, PLANE_DETAIL, PLANE_DARK, 0xFFFF, PLANE_SHADOW, ACCENT};
-  loaderSprite.render(1, 70, HEADING_LOADER, planeType("A320"), style);
-  loaderSprite.paste(lroundf(x), lroundf(y));
+  (void)st;
+  PlaneType type = planeType("B744");
+  PlaneStyle style = planeStyle(ACCENT);
+  heroSprite.render(0x747000u ^ lightKey() * 2654435761u, fminf(PLANE_MAX_PX, PLANE_PX * planeSizeFrac(type)), 0,
+                    type, style);
+  heroSprite.paste(PLANE_CX, PLANE_CY);
 }
 
 // Loader text: animated dots and pips for Wi-Fi, clock, flights. Clears its own
@@ -640,15 +858,15 @@ bool uiBegin() {
     Serial.println("ui: canvas allocation failed (is PSRAM enabled?)");
     return false;
   }
-  // Hero plane: up to ~70 px from centre plus its shadow. Loader jet is small.
-  if (!heroSprite.alloc(176) || !loaderSprite.alloc(96)) Serial.println("ui: sprite allocation failed");
+  // Hero plane: up to PLANE_PX across plus its cloud-top shadow. Loader jet is small.
+  if (!heroSprite.alloc(240) || !shadowSprite.alloc(72)) Serial.println("ui: sprite allocation failed");
   return true;
 }
 
-// Everything in the left panel: clouds, clock, ring, aircraft. Redrawn every frame.
+// Everything in the left panel: ground, clouds, aircraft. Redrawn every frame.
 static void renderPanel(const Snapshot* s, const UiStatus& st) {
   if (!s) {
-    drawPanel(s, st, HEADING_LOADER + 180, 14);
+    drawPanel(s, st, 180, 0);  // still: just home and the weather, until the first poll
     drawLoaderPlane(st);
   } else if (s->count == 0) {
     drawPanel(s, st, 70, 3);  // an idle drift
@@ -695,14 +913,17 @@ static void renderColumn(const Snapshot* s, const UiStatus& st) {
     else if (*type) drawFitted(COL_X, 108, &SerifSemi22, TEXT, type, COL_W);
     c->drawFastHLine(COL_X, dividerY, COL_W, DIVIDER);
     drawStats(f, b, st.units);
-    drawOthers(*s, st.units);
   }
+  drawClock(s, st);
 }
 
 void uiRender(const Snapshot* s, const UiStatus& st, bool full) {
   if (!c || !c->getBuffer()) return;
+  setSky(st);
   if (full) renderColumn(s, st);
-  renderPanel(s, st);
+  // Loading: the panel is still (home, the weather, the 747), so only full
+  // frames draw it; the animation frames just tick the status dots.
+  if (s || full) renderPanel(s, st);
   if (!s) {
     char joining[48];
     snprintf(joining, sizeof joining, "Joining %s", settingsGet().ssid);
@@ -716,9 +937,10 @@ void uiRender(const Snapshot* s, const UiStatus& st, bool full) {
     tintRect(0, 0, SCREEN_W, SCREEN_H, st.warmth);
     displayPush(c->getBuffer());
   } else {
-    tintRect(0, 0, PANEL_W, SCREEN_H, st.warmth);
-    displayPushRect(c->getBuffer(), 0, 0, PANEL_W, SCREEN_H);  // clouds, plane
-    if (!s) {
+    if (s) {
+      tintRect(0, 0, PANEL_W, SCREEN_H, st.warmth);
+      displayPushRect(c->getBuffer(), 0, 0, PANEL_W, SCREEN_H);  // clouds, plane
+    } else {
       tintRect(COL_X, LOADER_Y, COL_W, LOADER_H, st.warmth);
       displayPushRect(c->getBuffer(), COL_X, LOADER_Y, COL_W, LOADER_H);  // dots and pips
     }

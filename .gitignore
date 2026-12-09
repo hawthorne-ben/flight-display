@@ -4,3 +4,4 @@ secrets.h
 tools/preview/out/
 assets/fs/
 assets/logos/src/
+tools/preview/comments.json
