@@ -55,7 +55,7 @@ static void handleState() {
   doc["place"] = s.place;
   JsonObject pr = doc["prefs"].to<JsonObject>();
   pr["clock24"] = s.clock24;
-  pr["metric"] = s.metric;
+  pr["units"] = s.units;
   pr["brightDay"] = s.brightDay;
   pr["brightNight"] = s.brightNight;
   pr["quietMode"] = s.quietMode;
@@ -157,7 +157,8 @@ static void handlePrefs() {
     return sendError("Check the quiet hours.");
   Settings s = settingsGet();
   s.clock24 = server.arg("clock24") == "1";
-  s.metric = server.arg("metric") == "1";
+  long units = server.arg("units").toInt();
+  s.units = units >= UNITS_IMPERIAL && units <= UNITS_METRIC ? units : UNITS_IMPERIAL;
   s.notable = server.arg("notable") == "1";
   s.brightDay = day;
   s.brightNight = night;
@@ -165,8 +166,8 @@ static void handlePrefs() {
   s.quietStart = qs;
   s.quietEnd = qe;
   bool ok = settingsSavePrefs(s);
-  Serial.printf("portal: saved prefs 24h=%d metric=%d bright %ld/%ld quiet %ld %ld-%ld notable=%d\n", s.clock24,
-                s.metric, day, night, mode, qs, qe, s.notable);
+  Serial.printf("portal: saved prefs 24h=%d units=%d bright %ld/%ld quiet %ld %ld-%ld notable=%d\n", s.clock24,
+                s.units, day, night, mode, qs, qe, s.notable);
   JsonDocument doc;
   doc["ok"] = ok;
   if (!ok) doc["error"] = "Couldn't write settings.";

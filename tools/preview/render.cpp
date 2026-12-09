@@ -45,7 +45,7 @@ struct Airport {
   float lat, lon;
 };
 static const Airport kAirports[] = {
-    {"SEA", 47.4490f, -122.3093f}, {"LAX", 33.9425f, -118.4081f}, {"ICN", 37.4602f, 126.4407f},
+    {"SEA", 47.4490f, -122.3093f}, {"ANC", 61.1744f, -149.9960f}, {"LAX", 33.9425f, -118.4081f}, {"ICN", 37.4602f, 126.4407f},
     {"PDX", 45.5887f, -122.5975f}, {"SFO", 37.6190f, -122.3750f}, {"DXB", 25.2532f, 55.3657f},
     {"FRA", 50.0333f, 8.5706f},    {"BOS", 42.3656f, -71.0096f},  {"NRT", 35.7720f, 140.3929f},
     {"ATL", 33.6407f, -84.4277f},  {"LHR", 51.4700f, -0.4543f},
@@ -254,11 +254,16 @@ int main(int argc, char** argv) {
   }
   {
     UiStatus mt = st;
-    mt.metric = true;
+    mt.units = UNITS_METRIC;
     mt.clock24 = true;
     render("28_metric_24h", one({"ASA331", "N915AK", "B39M", "Boeing 737 MAX 9", 4200, -900, 182, 1.8f, 305, 162,
                                  "Alaska Airlines", "LAX", "Los Angeles", "SEA", "Seattle"}, 2), mt);
   }
+  // Airline with no logo file: brand tile with its code; unknown operator: neutral tile.
+  render("29_no_logo_known", one({"ATN3412", "N312AA", "B763", "Boeing 767-338ER(BDSF)", 7200, -600, 240, 3.4f, 15,
+                                  165, "Air Transport International", "ANC", "Anchorage", "SEA", "Seattle"}, 1), st);
+  render("30_unknown_operator", one({"XYZ204", "N204XY", "C56X", "Cessna Citation Excel", 11000, 1500, 280, 4.1f, 200,
+                                     20, "", nullptr, nullptr, nullptr, nullptr}, 0), st);
   UiStatus off = st;
   off.wifi = false;
   outName = "14_connecting.ppm";

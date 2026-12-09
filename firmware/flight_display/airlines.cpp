@@ -20,6 +20,7 @@ static const Airline kAirlines[] = {
     {"AAY", "G4", 0xF5A623},  // Allegiant
     {"SCX", "SY", 0xF28C28},  // Sun Country
     {"MXY", "MX", 0x5DB8E8},  // Breeze
+    {"JSX", "XE", 0xE8473F},  // JSX
     // US regionals (fly under partner brands)
     {"SKW", "OO", 0x7FA6D6},  // SkyWest
     {"RPA", "YX", 0x7FA6D6},  // Republic
@@ -27,13 +28,22 @@ static const Airline kAirlines[] = {
     {"ASH", "YV", 0x4C8BF5},  // Mesa (United)
     {"EDV", "9E", 0xE3263E},  // Endeavor (Delta)
     {"CPZ", "C5", 0x7FA6D6},  // CommutAir
+    {"GJS", "G7", 0x4C8BF5},  // GoJet (United Express)
+    {"AWI", "ZW", 0x4C8BF5},  // Air Wisconsin (United Express)
+    {"PDT", "PT", 0x2F8FE0},  // Piedmont (American Eagle)
+    {"JIA", "OH", 0x2F8FE0},  // PSA (American Eagle)
     // Canada, Mexico
     {"ACA", "AC", 0xF0283C},  // Air Canada
     {"JZA", "QK", 0xF0283C},  // Jazz (Air Canada Express)
     {"WJA", "WS", 0x20B8CF},  // WestJet
+    {"WEN", "WR", 0x20B8CF},  // WestJet Encore
+    {"ROU", "RV", 0xF0283C},  // Air Canada Rouge
+    {"POE", "PD", 0x8C9BB0},  // Porter
+    {"TSC", "TS", 0x3FA8E8},  // Air Transat
     {"FLE", "F8", 0xF26B5B},  // Flair
     {"AMX", "AM", 0x6A8FD8},  // Aeromexico
     {"VOI", "Y4", 0xB0478E},  // Volaris
+    {"VIV", "VB", 0x7DC242},  // Viva Aerobus
     // Europe
     {"BAW", "BA", 0x5C8BD6},  // British Airways
     {"VIR", "VS", 0xE5174A},  // Virgin Atlantic
@@ -58,6 +68,8 @@ static const Airline kAirlines[] = {
     {"EVA", "BR", 0x2FA37A},  // EVA Air
     {"CAL", "CI", 0xD982A8},  // China Airlines
     {"SIA", "SQ", 0xF5B335},  // Singapore
+    {"SJX", "JX", 0xC4A27A},  // Starlux
+    {"CHH", "HU", 0xE3263E},  // Hainan
     {"PAL", "PR", 0x4C7FD6},  // Philippine
     {"HVN", "VN", 0xD4A84B},  // Vietnam
     {"CCA", "CA", 0xE3263E},  // Air China
@@ -72,6 +84,11 @@ static const Airline kAirlines[] = {
     {"GTI", "5Y", 0xE3263E},  // Atlas
     {"ABX", "GB", 0x6D9BD9},  // ABX
     {"CKS", "K4", 0x5C8BD6},  // Kalitta
+    {"ATN", "8C", 0x7FA6D6},  // Air Transport International
+    {"CJT", "W8", 0xE3263E},  // Cargojet
+    // Business aviation
+    {"EJA", "1I", 0xA0A6B0},  // NetJets
+    {"LXJ", "", 0xA0A6B0},    // Flexjet
 };
 
 const Airline* airlineFor(const char* cs) {
@@ -83,6 +100,6 @@ const Airline* airlineFor(const char* cs) {
 
 void flightNumber(const char* cs, char* out, size_t n) {
   const Airline* a = airlineFor(cs);
-  if (a) snprintf(out, n, "%s %s", a->iata, cs + 3);
+  if (a && *a->iata) snprintf(out, n, "%s %s", a->iata, cs + 3);
   else snprintf(out, n, "%s", cs);
 }

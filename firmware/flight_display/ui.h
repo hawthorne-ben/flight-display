@@ -13,7 +13,7 @@ struct UiStatus {
   uint32_t nowMs;
   float warmth;      // 0 = day palette, 1 = full night warm shift
   bool clock24;      // settings page preferences
-  bool metric;
+  uint8_t units;     // UNITS_* from settings.h
 };
 
 bool uiBegin();

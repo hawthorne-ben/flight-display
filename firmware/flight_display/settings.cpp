@@ -30,7 +30,7 @@ static void defaults(Settings& s) {
   s.radiusNm = DEFAULT_RADIUS_NM;
   strlcpy(s.tz, DEFAULT_TZ, sizeof s.tz);
   s.clock24 = false;
-  s.metric = false;
+  s.units = UNITS_IMPERIAL;
   s.brightDay = 100;
   s.brightNight = DEFAULT_BRIGHT_NIGHT_PCT;
   s.quietMode = QUIET_DIM;
@@ -73,7 +73,7 @@ void settingsLoad() {
     if (p.isKey("place")) p.getString("place", s.place, sizeof s.place);
     if (p.isKey("prefs")) {  // display preferences, all written together
       s.clock24 = p.getBool("clock24", s.clock24);
-      s.metric = p.getBool("metric", s.metric);
+      s.units = p.getUChar("units", s.units);
       s.brightDay = p.getUChar("bDay", s.brightDay);
       s.brightNight = p.getUChar("bNight", s.brightNight);
       s.quietMode = p.getUChar("qMode", s.quietMode);
@@ -127,7 +127,7 @@ bool settingsSave(const Settings& s) {
 bool settingsSavePrefs(const Settings& s) {
   Preferences p;
   if (!p.begin("cfg", false)) return false;
-  bool ok = p.putBool("clock24", s.clock24) && p.putBool("metric", s.metric) && p.putUChar("bDay", s.brightDay) &&
+  bool ok = p.putBool("clock24", s.clock24) && p.putUChar("units", s.units) && p.putUChar("bDay", s.brightDay) &&
             p.putUChar("bNight", s.brightNight) && p.putUChar("qMode", s.quietMode) &&
             p.putUChar("qStart", s.quietStart) && p.putUChar("qEnd", s.quietEnd) && p.putBool("notable", s.notable) &&
             p.putBool("prefs", true);

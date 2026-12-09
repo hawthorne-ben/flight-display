@@ -91,7 +91,7 @@ static UiStatus readStatus() {
   st.warmth = look.warmth;
   Settings cfg = settingsGet();
   st.clock24 = cfg.clock24;
-  st.metric = cfg.metric;
+  st.units = cfg.units;
   return st;
 }
 

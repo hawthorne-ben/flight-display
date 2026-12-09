@@ -14,7 +14,7 @@ struct Settings {
 
   // Display preferences (settings page)
   bool clock24;        // 24-hour clock
-  bool metric;         // m, km/h, km instead of ft, kt, nm
+  uint8_t units;       // UNITS_IMPERIAL (ft, mph, mi), UNITS_AVIATION (ft, kt, nm) or UNITS_METRIC
   uint8_t brightDay;   // backlight percent in daylight, 5-100
   uint8_t brightNight; // backlight percent after dusk, 1-100
   uint8_t quietMode;   // QUIET_OFF, QUIET_DIM or QUIET_DARK
@@ -24,6 +24,7 @@ struct Settings {
 };
 
 enum : uint8_t { QUIET_OFF = 0, QUIET_DIM = 1, QUIET_DARK = 2 };
+enum : uint8_t { UNITS_IMPERIAL = 0, UNITS_AVIATION = 1, UNITS_METRIC = 2 };
 
 void settingsLoad();
 Settings settingsGet();                    // thread-safe copy

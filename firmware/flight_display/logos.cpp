@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <PNGdec.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -21,6 +22,12 @@ static const char* const kAliases[][2] = {
     {"ASH", "UAL"},  // Mesa -> United Express
     {"CPZ", "UAL"},  // CommutAir -> United Express
     {"JZA", "ACA"},  // Jazz -> Air Canada Express
+    {"ROU", "ACA"},  // Air Canada Rouge
+    {"WEN", "WJA"},  // WestJet Encore
+    {"GJS", "UAL"},  // GoJet -> United Express
+    {"AWI", "UAL"},  // Air Wisconsin -> United Express
+    {"PDT", "AAL"},  // Piedmont -> American Eagle
+    {"JIA", "AAL"},  // PSA -> American Eagle
 };
 
 static bool mounted;
@@ -120,6 +127,19 @@ const uint16_t* logoFor(const char* callsign, uint32_t bg) {
     png->close();
   }
   free(data);
+  if (!ok && isdigit((unsigned char)callsign[3])) {
+    // An airline without a logo: say so once per airline, so the serial log over a
+    // week of real traffic shows which ones are worth adding (tools/logos/build.py).
+    static char logged[24][4];
+    static uint8_t loggedNext;
+    bool seen = false;
+    for (auto& l : logged) seen |= !strcmp(l, key);
+    if (!seen) {
+      strcpy(logged[loggedNext], key);
+      loggedNext = (loggedNext + 1) % 24;
+      Serial.printf("logos: no logo for %s\n", key);
+    }
+  }
   if (!ok) {
     strcpy(missingKey, key);  // remember one miss so a GA-heavy sky doesn't hit flash every frame
     cachedKey[0] = 0;

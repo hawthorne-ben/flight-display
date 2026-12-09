@@ -33,6 +33,7 @@ button:disabled{opacity:.5}
 .link{background:none;color:var(--text);width:auto;padding:0;margin:0 0 0 6px;font-weight:500;font-size:13px;text-decoration:underline;text-underline-offset:2px}
 .results{margin-top:8px}
 .results button{display:block;text-align:left;margin:6px 0 0;background:var(--bg);color:var(--text);border:1px solid var(--line);font-weight:400;font-size:14px}
+#map{height:240px;margin-top:12px;border-radius:10px;border:1px solid var(--line);background:#1d1d1d}#map.hidden{display:none}.leaflet-container{font:12px system-ui;background:#1d1d1d}.dark{filter:invert(1) hue-rotate(180deg) brightness(.85) contrast(.9) saturate(.5)}
 .picked{margin-top:12px;font-size:15px}.picked small{display:block;color:var(--muted);font-size:13px}
 .msg{font-size:14px;margin-top:12px;min-height:1em;color:var(--muted)}
 .msg.bad{color:var(--bad)}.msg.good{color:var(--good)}
@@ -63,6 +64,8 @@ footer{text-align:center;font-size:12px;color:var(--muted);margin-top:24px}
 <div class="inline"><input id="addr" autocomplete="street-address" placeholder="e.g. 1st Ave & Pike St, Seattle"><button id="find" type="button">Find</button></div>
 <div class="results" id="results"></div>
 <div class="picked" id="picked"></div>
+<div id="map" class="hidden"></div>
+<p class="hint" id="mapHint" hidden>Drag the pin (or tap the map) to fine-tune. The circle is the watch radius.</p>
 <details id="coords"><summary>Enter coordinates instead</summary>
 <div class="row">
 <div><label for="lat">Latitude</label><input id="lat" inputmode="decimal"></div>
@@ -72,7 +75,7 @@ footer{text-align:center;font-size:12px;color:var(--muted);margin-top:24px}
 </details>
 <label for="radius">Watch radius <span class="val" id="radiusVal"></span></label>
 <input id="radius" type="range" min="1" max="20" step="1">
-<p class="hint">How far out a plane can be and still show. Under the approach, 4 to 8 nm catches arrivals without far-off traffic.</p>
+<p class="hint">How far out a plane can be and still show. Under the approach, 5 to 9 miles catches arrivals without far-off traffic.</p>
 <label for="tz">Time zone</label>
 <select id="tz">
 <option value="PST8PDT,M3.2.0,M11.1.0">Pacific</option>
@@ -96,7 +99,7 @@ footer{text-align:center;font-size:12px;color:var(--muted);margin-top:24px}
 <h2>Display</h2>
 <div class="row">
 <div><label for="clock24">Clock</label><select id="clock24"><option value="0">12-hour</option><option value="1">24-hour</option></select></div>
-<div><label for="metric">Units</label><select id="metric"><option value="0">ft, kt, nm</option><option value="1">m, km/h, km</option></select></div>
+<div><label for="units">Units</label><select id="units"><option value="0">ft, mph, mi</option><option value="1">ft, kt, nm</option><option value="2">m, km/h, km</option></select></div>
 </div>
 <label for="brightDay">Daytime brightness <span class="val" id="brightDayVal"></span></label>
 <input id="brightDay" type="range" min="5" max="100" step="5">
@@ -125,19 +128,61 @@ function setMsg(el,text,kind){el.textContent=text||'';el.className='msg'+(kind?'
 function hourLabel(h){return $('clock24').value==='1'?String(h).padStart(2,'0')+':00':((h%12)||12)+(h<12?' AM':' PM');}
 function fillHours(){for(const id of ['quietStart','quietEnd']){const sel=$(id),v=sel.value;sel.textContent='';
   for(let h=0;h<24;h++)sel.add(new Option(hourLabel(h),h));if(v!=='')sel.value=v;}}
-function showRadius(){const nm=+$('radius').value;$('radiusVal').textContent=nm+' nm ('+Math.round(nm*1.852)+' km)';}
+function showRadius(){const nm=+$('radius').value,u=$('units').value;$('radiusVal').textContent=u==='2'?(nm*1.852).toFixed(1)+' km':u==='1'?nm+' nm':(nm*1.15078).toFixed(1)+' mi';}
 function showBright(){$('brightDayVal').textContent=$('brightDay').value+'%';$('brightNightVal').textContent=$('brightNight').value+'%';
   $('quietHours').classList.toggle('hidden',$('quietMode').value==='0');}
 function showPicked(){const el=$('picked');el.textContent='';const lat=parseFloat($('lat').value),lon=parseFloat($('lon').value);
   if(!(lat>=-90&&lat<=90))return;const b=document.createElement('span'),sm=document.createElement('small');
-  b.textContent=place||'Custom location';sm.textContent=lat.toFixed(4)+', '+lon.toFixed(4);el.append(b,sm);}
+  b.textContent=place||'Custom location';sm.textContent=lat.toFixed(4)+', '+lon.toFixed(4);el.append(b,sm);showMap();}
+
+// Preview map: Leaflet with OpenStreetMap's own tiles (no API key), darkened with a CSS filter. Loaded
+// from the internet by the phone, so it's skipped on the setup hotspot (no internet)
+// and the page works the same without it.
+let map,pin,ring,leaflet;
+function loadLeaflet(){return leaflet||(leaflet=new Promise((ok,no)=>{
+  // Stylesheet loaded here too, not in <head>, so the setup hotspot never waits on it.
+  const css=document.createElement('link');css.rel='stylesheet';css.href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+  css.integrity='sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=';css.crossOrigin='';document.head.append(css);
+  const sc=document.createElement('script');
+  sc.src='https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';sc.integrity='sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=';
+  sc.crossOrigin='';sc.onload=ok;sc.onerror=no;document.head.append(sc);}));}
+async function showMap(){
+  const lat=parseFloat($('lat').value),lon=parseFloat($('lon').value);
+  if(!(lat>=-90&&lat<=90&&lon>=-180&&lon<=180)||(state&&state.mode==='setup'))return;
+  try{await loadLeaflet();}catch(e){return;}
+  $('map').classList.remove('hidden');$('mapHint').hidden=false;
+  if(!map){
+    map=L.map('map',{zoomControl:false,attributionControl:true});
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,className:'dark',
+      attribution:'&copy; OpenStreetMap'}).addTo(map);
+    ring=L.circle([lat,lon],{radius:1,color:'#ececec',weight:1,opacity:.6,fillOpacity:.06,interactive:false}).addTo(map);
+    pin=L.circleMarker([lat,lon],{radius:7,color:'#111',weight:2,fillColor:'#ececec',fillOpacity:1}).addTo(map);
+    const moveTo=ll=>{$('lat').value=ll.lat.toFixed(5);$('lon').value=ll.lng.toFixed(5);$('lat').dataset.touched=1;
+      place='';showPicked();nameSpot(ll.lat,ll.lng);};
+    map.on('click',e=>moveTo(e.latlng));
+    // circleMarker isn't draggable; drag a transparent marker on top of it instead.
+    const handle=L.marker([lat,lon],{draggable:true,opacity:0}).addTo(map);
+    handle.on('drag',e=>pin.setLatLng(e.target.getLatLng()));
+    handle.on('dragend',e=>moveTo(e.target.getLatLng()));
+    map._handle=handle;
+  }
+  pin.setLatLng([lat,lon]);map._handle.setLatLng([lat,lon]);
+  ring.setLatLng([lat,lon]);ring.setRadius(+$('radius').value*1852);
+  map.invalidateSize();fitRing();
+}
+function fitRing(){map.fitBounds(ring.getLatLng().toBounds(ring.getRadius()*2),{padding:[8,8]});}
+// Name a dropped pin by its nearest address.
+let nameSeq=0;
+async function nameSpot(lat,lon){const seq=++nameSeq;
+  try{const r=await (await fetch('https://nominatim.openstreetmap.org/reverse?format=jsonv2&addressdetails=1&zoom=18&lat='+lat.toFixed(5)+'&lon='+lon.toFixed(5))).json();
+    if(seq===nameSeq&&r&&r.address){place=labelFor(r);showPicked();}}catch(e){}}
 
 async function loadState(){
   try{const r=await fetch('/api/state',{cache:'no-store'});state=await r.json();}catch(e){return;}
   const s=state;
   const st=$('status');st.textContent='';
   const main=document.createElement('span'),sub=document.createElement('small');
-  if(s.mode==='online'){main.textContent='Connected to '+s.ssid;sub.textContent='Watching '+(s.place||'your location')+', '+s.radius+' nm around';}
+  if(s.mode==='online'){main.textContent='Connected to '+s.ssid;sub.textContent='Watching around '+(s.place||'your location');}
   else if(s.mode==='setup'){main.textContent='Set up Wi-Fi';sub.textContent=s.ssid?('Saved network: "'+s.ssid+'"'):'Pick your home network below';}
   else{main.textContent='Connecting to '+s.ssid+'...';}
   st.append(main,sub);
@@ -146,7 +191,7 @@ async function loadState(){
     if($('tz').value!==s.tz){const o=new Option('Custom ('+s.tz+')',s.tz);$('tz').add(o);$('tz').value=s.tz;}
     showRadius();showPicked();}
   if(!$('savePrefs').dataset.touched&&s.prefs){const p=s.prefs;
-    $('clock24').value=p.clock24?'1':'0';$('metric').value=p.metric?'1':'0';fillHours();
+    $('clock24').value=p.clock24?'1':'0';$('units').value=p.units;fillHours();showRadius();
     $('brightDay').value=p.brightDay;$('brightNight').value=p.brightNight;$('quietMode').value=p.quietMode;
     $('quietStart').value=p.quietStart;$('quietEnd').value=p.quietEnd;$('notable').checked=p.notable;showBright();}
   $('foot').textContent='Firmware '+s.version+(s.ip?' · '+s.ip:'')+' · '+s.host+'.local';
@@ -193,8 +238,15 @@ const TZ={'America/Los_Angeles':'PST8PDT,M3.2.0,M11.1.0','America/Vancouver':'PS
 'Australia/Sydney':'AEST-10AEDT,M10.1.0,M4.1.0/3','Australia/Melbourne':'AEST-10AEDT,M10.1.0,M4.1.0/3','UTC':'UTC0','GMT':'UTC0'};
 for(const z of ['Paris','Berlin','Madrid','Rome','Amsterdam','Brussels','Vienna','Zurich','Stockholm','Oslo','Copenhagen','Prague','Warsaw','Budapest'])TZ['Europe/'+z]='CET-1CEST,M3.5.0,M10.5.0/3';
 
+const ABBR={Avenue:'Ave',Street:'St',Road:'Rd',Boulevard:'Blvd',Drive:'Dr',Place:'Pl',Court:'Ct',Lane:'Ln',Terrace:'Ter',
+  Parkway:'Pkwy',Way:'Way',North:'N',South:'S',East:'E',West:'W',Northeast:'NE',Northwest:'NW',Southeast:'SE',Southwest:'SW'};
+const shortRoad=r=>r.split(' ').map(w=>ABBR[w]||w).join(' ');
+// Street address when the result is one ("1455 22nd Ave E, Seattle"); otherwise
+// the place or neighbourhood. OSM's neighbourhood boundaries are coarse and often
+// not what locals call the spot, so they're a last resort for exact addresses.
 function labelFor(r){const a=r.address||{};
-  const near=a.neighbourhood||a.suburb||a.quarter||a.road||r.name,town=a.city||a.town||a.village||a.hamlet||a.county;
+  const street=a.house_number&&a.road?a.house_number+' '+shortRoad(a.road):'';
+  const near=street||r.name||a.neighbourhood||a.suburb||a.quarter||a.road,town=a.city||a.town||a.village||a.hamlet||a.county;
   const l=[near,town].filter(Boolean).filter((v,i,arr)=>arr.indexOf(v)===i).join(', ');
   return (l||r.display_name.split(',').slice(0,2).join(',')).slice(0,46);}
 
@@ -227,7 +279,7 @@ $('find').onclick=find;
 $('addr').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();find();}});
 
 ['lat','lon'].forEach(id=>$(id).addEventListener('input',()=>{$('lat').dataset.touched=1;place='';showPicked();}));
-$('radius').addEventListener('input',()=>{$('lat').dataset.touched=1;showRadius();});
+$('radius').addEventListener('input',()=>{$('lat').dataset.touched=1;showRadius();if(ring){ring.setRadius(+$('radius').value*1852);fitRing();}});
 $('tz').addEventListener('change',()=>{$('lat').dataset.touched=1;});
 $('save').onclick=async()=>{
   const lat=parseFloat($('lat').value),lon=parseFloat($('lon').value),radius=parseInt($('radius').value,10);
@@ -240,11 +292,12 @@ $('save').onclick=async()=>{
 };
 
 // ---- display preferences
-['clock24','metric','brightDay','brightNight','quietMode','quietStart','quietEnd','notable'].forEach(id=>{
+['clock24','units','brightDay','brightNight','quietMode','quietStart','quietEnd','notable'].forEach(id=>{
   const mark=()=>{$('savePrefs').dataset.touched=1;showBright();};$(id).addEventListener('input',mark);$(id).addEventListener('change',mark);});
 $('clock24').addEventListener('change',fillHours);
+$('units').addEventListener('change',showRadius);
 $('savePrefs').onclick=async()=>{
-  const body=new URLSearchParams({clock24:$('clock24').value,metric:$('metric').value,brightDay:$('brightDay').value,
+  const body=new URLSearchParams({clock24:$('clock24').value,units:$('units').value,brightDay:$('brightDay').value,
     brightNight:$('brightNight').value,quietMode:$('quietMode').value,quietStart:$('quietStart').value,quietEnd:$('quietEnd').value,
     notable:$('notable').checked?'1':'0'});
   try{const j=await (await fetch('/api/prefs',{method:'POST',body})).json();

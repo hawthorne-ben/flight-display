@@ -1,6 +1,7 @@
 #include "ui.h"
 
 #include <Adafruit_GFX.h>
+#include <ctype.h>
 #include <math.h>
 
 #include "aafont.h"
@@ -245,13 +246,27 @@ static void drawPanel(const Snapshot* s, const UiStatus& st, float driftDeg, flo
 }
 
 // Logo tile from flash; if there isn't one, a brand-colour tile with the IATA code.
+// "ABC123": an airline-style callsign (3-letter operator code + flight number),
+// as opposed to a tail number like "N172SP".
+static bool airlineCallsign(const char* cs) {
+  return strlen(cs) >= 4 && isalpha((unsigned char)cs[0]) && isalpha((unsigned char)cs[1]) &&
+         isalpha((unsigned char)cs[2]) && isdigit((unsigned char)cs[3]);
+}
+
+// Logo tile from flash. Without one: a brand-colour tile with the IATA code for
+// airlines in the table, else a neutral tile with the operator's 3-letter code,
+// so every airline flight has something in that spot.
 static void drawLogo(int16_t x, int16_t y, const Flight& f, const Brand& b) {
   if (const uint16_t* px = logoFor(f.callsign, BG_RGB)) {
     c->drawRGBBitmap(x, y, px, LOGO_PX, LOGO_PX);
     return;
   }
-  c->fillRoundRect(x, y, LOGO_PX, LOGO_PX, LOGO_PX / 5, b.accent);
-  drawCenteredIn(x, LOGO_PX, y + (LOGO_PX + SerifSemi22.capHeight) / 2, &SerifSemi22, BG, b.airline->iata);
+  char code[4];
+  bool iata = b.airline && *b.airline->iata;
+  strlcpy(code, iata ? b.airline->iata : f.callsign, iata ? sizeof code : 4);
+  c->fillRoundRect(x, y, LOGO_PX, LOGO_PX, LOGO_PX / 5, b.airline ? b.accent : DIVIDER);
+  const AAFont* font = strlen(code) > 2 ? &Mono16 : &SerifSemi22;
+  drawCenteredIn(x, LOGO_PX, y + (LOGO_PX + font->capHeight) / 2, font, b.airline ? BG : TEXT, code);
 }
 
 // Callsign, else tail number. With neither (often a "~" address relayed by
@@ -287,12 +302,16 @@ static void drawAircraft(const Flight& f, const Brand& b) {
 static void drawIdentity(const Flight& f, const Brand& b) {
   char num[16];
   flightNumber(displayName(f), num, sizeof num);
-  if (b.airline) {
+  if (b.airline || airlineCallsign(f.callsign)) {
     drawLogo(COL_X, 14, f, b);
     int16_t x = COL_X + LOGO_PX + 12, w = RIGHT - x;
-    const char* name = f.route == Lookup::Known && *f.airline ? f.airline : num;
-    drawFitted(x, 34, &SerifSemi22, TEXT, name, w);
-    drawText(x, 56, &Mono16, b.accent, num);
+    if (f.route == Lookup::Known && *f.airline) {
+      drawFitted(x, 34, &SerifSemi22, TEXT, f.airline, w);
+      drawText(x, 56, &Mono16, b.accent, num);
+    } else {  // operator unknown: flight number as the name, tail number under it
+      drawFitted(x, 34, &SerifSemi22, TEXT, num, w);
+      if (*f.reg) drawText(x, 56, &Mono16, MUTED, f.reg);
+    }
   } else {
     // No airline: private or unknown operator. Lead with the tail number.
     drawFitted(COL_X, 34, &SerifSemi22, TEXT, *f.callsign || *f.reg ? num : "Unidentified aircraft", COL_W);
@@ -520,10 +539,15 @@ static void drawDirArrow(int16_t cx, int16_t cy, int16_t len, float deg, uint16_
 }
 
 // Distance in the chosen units: "1.8" + "nm", or "3.3" + "km".
-static float distIn(float nm, bool metric) { return metric ? nm * 1.852f : nm; }
-static const char* distUnit(bool metric) { return metric ? "km" : "nm"; }
+// Distance and speed in the chosen units (settings page). Imperial is the default:
+// feet, mph and statute miles; "aviation" keeps knots and nautical miles.
+static float distIn(float nm, uint8_t u) { return u == UNITS_METRIC ? nm * 1.852f : u == UNITS_IMPERIAL ? nm * 1.15078f : nm; }
+static const char* distUnit(uint8_t u) { return u == UNITS_METRIC ? "km" : u == UNITS_IMPERIAL ? "mi" : "nm"; }
+static float speedIn(float kt, uint8_t u) { return u == UNITS_METRIC ? kt * 1.852f : u == UNITS_IMPERIAL ? kt * 1.15078f : kt; }
+static const char* speedUnit(uint8_t u) { return u == UNITS_METRIC ? "km/h" : u == UNITS_IMPERIAL ? "mph" : "kt"; }
 
-static void drawStats(const Flight& f, const Brand& b, bool metric) {
+static void drawStats(const Flight& f, const Brand& b, uint8_t units) {
+  bool metric = units == UNITS_METRIC;
   constexpr int16_t col2 = COL_X + COL_W / 2, y1 = 232, y2 = 260;
   char buf[16];
 
@@ -533,27 +557,29 @@ static void drawStats(const Flight& f, const Brand& b, bool metric) {
   if (abs(f.vertRateFpm) >= 300)
     drawText(x + 4, y1, &Mono16, f.vertRateFpm > 0 ? GOOD : b.accent, f.vertRateFpm > 0 ? AA_UP : AA_DOWN);
 
-  snprintf(buf, sizeof buf, "%d", (int)lroundf(metric ? f.speedKt * 1.852f : f.speedKt));
+  snprintf(buf, sizeof buf, "%d", (int)lroundf(speedIn(f.speedKt, units)));
   x = drawText(col2, y1, &Mono16, TEXT, buf);
-  drawText(x + 4, y1, &Mono12, MUTED, metric ? "km/h" : "kt");
+  drawText(x + 4, y1, &Mono12, MUTED, speedUnit(units));
 
   // Distance and direction as one line: 1.8 nm away NW, then an arrow that way
-  snprintf(buf, sizeof buf, "%.1f", distIn(f.distNm, metric));
+  snprintf(buf, sizeof buf, "%.1f", distIn(f.distNm, units));
   x = drawText(COL_X, y2, &Mono16, TEXT, buf);
-  x = drawText(x + 4, y2, &Mono12, MUTED, metric ? "km away" : "nm away");
+  char away[12];
+  snprintf(away, sizeof away, "%s away", distUnit(units));
+  x = drawText(x + 4, y2, &Mono12, MUTED, away);
   x = drawText(x + 8, y2, &Mono16, TEXT, compass(f.bearingDeg));
   drawDirArrow(x + 16, y2 - 6, 18, f.bearingDeg, b.accent);
 }
 
-static void drawOthers(const Snapshot& s, bool metric) {
+static void drawOthers(const Snapshot& s, uint8_t units) {
   uint8_t others = s.count > 3 ? 2 : s.count - 1;
   if (!others) return;
   char line[96] = "ALSO  ", num[16], part[32];
   for (uint8_t i = 0; i < others; i++) {
     const Flight& f = s.flights[1 + i];
     flightNumber(displayName(f), num, sizeof num);
-    snprintf(part, sizeof part, "%s%s %.1f%s", i ? "  " AA_DOT "  " : "", num, distIn(f.distNm, metric),
-             distUnit(metric));
+    snprintf(part, sizeof part, "%s%s %.1f%s", i ? "  " AA_DOT "  " : "", num, distIn(f.distNm, units),
+             distUnit(units));
     strlcat(line, part, sizeof line);
   }
   drawFitted(COL_X, 300, &Mono12, MUTED, line, COL_W);
@@ -642,8 +668,8 @@ static void renderColumn(const Snapshot* s, const UiStatus& st) {
     if (!s->ok) {
       drawMessage("Can't reach flight data", s->error);
     } else {
-      snprintf(detail, sizeof detail, "Nothing within %.0f %s", distIn(settingsGet().radiusNm, st.metric),
-               distUnit(st.metric));
+      snprintf(detail, sizeof detail, "Nothing within %.0f %s", distIn(settingsGet().radiusNm, st.units),
+               distUnit(st.units));
       drawMessage("Nothing nearby", detail);
     }
   } else {
@@ -666,8 +692,8 @@ static void renderColumn(const Snapshot* s, const UiStatus& st) {
     if (*type && hasRoute) drawFitted(COL_X, typeY, &SerifReg22, TEXT, type, COL_W);
     else if (*type) drawFitted(COL_X, 108, &SerifSemi22, TEXT, type, COL_W);
     c->drawFastHLine(COL_X, dividerY, COL_W, DIVIDER);
-    drawStats(f, b, st.metric);
-    drawOthers(*s, st.metric);
+    drawStats(f, b, st.units);
+    drawOthers(*s, st.units);
   }
 }
 
