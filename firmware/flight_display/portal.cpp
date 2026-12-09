@@ -52,6 +52,16 @@ static void handleState() {
   doc["lon"] = serialized(String(s.lon, 5));
   doc["radius"] = s.radiusNm;
   doc["tz"] = s.tz;
+  doc["place"] = s.place;
+  JsonObject pr = doc["prefs"].to<JsonObject>();
+  pr["clock24"] = s.clock24;
+  pr["metric"] = s.metric;
+  pr["brightDay"] = s.brightDay;
+  pr["brightNight"] = s.brightNight;
+  pr["quietMode"] = s.quietMode;
+  pr["quietStart"] = s.quietStart;
+  pr["quietEnd"] = s.quietEnd;
+  pr["notable"] = s.notable;
   doc["version"] = FW_VERSION;
   doc["host"] = HOSTNAME;
   sendJson(doc);
@@ -113,7 +123,7 @@ static void handleWifi() {
 static void handleSettings() {
   double lat = server.arg("lat").toDouble(), lon = server.arg("lon").toDouble();
   long radius = server.arg("radius").toInt();
-  String tz = server.arg("tz");
+  String tz = server.arg("tz"), place = server.arg("place");
   if (!server.hasArg("lat") || !server.hasArg("lon") || lat < -90 || lat > 90 || lon < -180 || lon > 180)
     return sendError("Those coordinates don't look right.");
   if (radius < 1 || radius > 50) return sendError("Radius must be 1 to 50 nm.");
@@ -124,10 +134,39 @@ static void handleSettings() {
   s.lon = lon;
   s.radiusNm = (uint16_t)radius;
   strlcpy(s.tz, tz.c_str(), sizeof s.tz);
+  strlcpy(s.place, place.c_str(), sizeof s.place);  // label only; cut to fit
   bool ok = settingsSave(s);
   configTzTime(s.tz, "pool.ntp.org", "time.nist.gov");  // the flight task picks up the location on its next poll
   Serial.printf("portal: saved location %.5f,%.5f r=%u tz=%s\n", s.lat, s.lon, s.radiusNm, s.tz);
 
+  JsonDocument doc;
+  doc["ok"] = ok;
+  if (!ok) doc["error"] = "Couldn't write settings.";
+  sendJson(doc, ok ? 200 : 500);
+}
+
+static void handlePrefs() {
+  auto num = [](const char* k, long lo, long hi, long& out) {
+    if (!server.hasArg(k)) return false;
+    out = server.arg(k).toInt();
+    return out >= lo && out <= hi;
+  };
+  long day, night, mode, qs, qe;
+  if (!num("brightDay", 5, 100, day) || !num("brightNight", 1, 100, night)) return sendError("Brightness must be 1 to 100%.");
+  if (!num("quietMode", QUIET_OFF, QUIET_DARK, mode) || !num("quietStart", 0, 23, qs) || !num("quietEnd", 0, 23, qe))
+    return sendError("Check the quiet hours.");
+  Settings s = settingsGet();
+  s.clock24 = server.arg("clock24") == "1";
+  s.metric = server.arg("metric") == "1";
+  s.notable = server.arg("notable") == "1";
+  s.brightDay = day;
+  s.brightNight = night;
+  s.quietMode = mode;
+  s.quietStart = qs;
+  s.quietEnd = qe;
+  bool ok = settingsSavePrefs(s);
+  Serial.printf("portal: saved prefs 24h=%d metric=%d bright %ld/%ld quiet %ld %ld-%ld notable=%d\n", s.clock24,
+                s.metric, day, night, mode, qs, qe, s.notable);
   JsonDocument doc;
   doc["ok"] = ok;
   if (!ok) doc["error"] = "Couldn't write settings.";
@@ -152,6 +191,7 @@ void portalBegin() {
   server.on("/api/scan", HTTP_GET, handleScan);
   server.on("/api/wifi", HTTP_POST, handleWifi);
   server.on("/api/settings", HTTP_POST, handleSettings);
+  server.on("/api/prefs", HTTP_POST, handlePrefs);
   server.onNotFound(handleNotFound);
   server.begin();
 }

@@ -52,14 +52,21 @@
 #define UNKNOWN_TTL_MS (1UL * 3600 * 1000)  // re-ask about unknown callsigns/airframes after this
 
 // Night (PRD 4.4). Brightness and palette follow the sun at the configured
-// location: full day above SUN_DAY_DEG elevation, night (dim, warm) below
-// SUN_NIGHT_DEG (civil dusk), eased between. Quiet hours dim further and stop
-// the cloud animation; a "worth a look" flight lifts it back to night level.
-#define BRIGHT_DAY 255
-#define BRIGHT_NIGHT 40
+// location: day level above SUN_DAY_DEG elevation, night level (and warm) below
+// SUN_NIGHT_DEG (civil dusk), eased between. Quiet hours dim to BRIGHT_QUIET
+// (or switch the backlight off) and stop the cloud animation; a "worth a look"
+// flight lifts it back to night level. Levels and hours are on the settings
+// page; these are the first-boot defaults.
+#define DEFAULT_BRIGHT_NIGHT_PCT 16  // of full
+#define DEFAULT_QUIET_START 23       // local hour
+#define DEFAULT_QUIET_END 6
 #define SUN_DAY_DEG 6.0f
 #define SUN_NIGHT_DEG -6.0f
 #define NIGHT_WARMTH 1.0f        // 0 = no shift, 1 = full warm palette at night
-#define QUIET_START_HOUR 23      // local time; set equal to QUIET_END_HOUR to disable
-#define QUIET_END_HOUR 6
-#define BRIGHT_QUIET 8           // 0 = backlight off during quiet hours
+#define BRIGHT_QUIET 8           // backlight level (0-255) for "dim" quiet hours
+
+// User button (the Feather's; a long press on the touch screen later).
+#define HOLD_SETTINGS_MS 1000    // release after this: show the settings-page QR code
+#define HOLD_SETUP_MS 3000       // release after this: open the setup hotspot
+#define SETTINGS_QR_MS 60000     // how long the settings QR stays up
+#define MANUAL_SETUP_IDLE_MS (10UL * 60 * 1000)  // a setup hotspot opened by hand closes if no phone joins

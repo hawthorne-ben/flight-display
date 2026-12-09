@@ -22,6 +22,9 @@ static char joinSsid[33], joinPass[65];
 static uint32_t joinStartMs;
 static uint32_t restartAtMs;     // 0 = none
 
+static bool manualSetup;         // hotspot opened from the button
+static uint32_t manualIdleSince; // last time a phone was joined (or when it opened)
+
 static void changed() { version++; }
 
 static void setMessage(const char* fmt, const char* arg = "") {
@@ -49,6 +52,8 @@ static void startSetup() {
 }
 
 static void stopSetup() {
+  manualSetup = false;
+  info.manual = false;
   portalSetCaptive(false);
   WiFi.softAPdisconnect(true);
   WiFi.mode(WIFI_STA);
@@ -158,6 +163,11 @@ void netLoop() {
         info.apClients = clients;
         changed();
       }
+      if (manualSetup) {  // opened by hand: the station link carries on; close when idle
+        if (clients) manualIdleSince = now;
+        if (now - manualIdleSince > MANUAL_SETUP_IDLE_MS) netCloseSetup();
+        break;
+      }
       if (up && settingsHaveWifi()) {  // the old network came back on its own
         stopSetup();
         goOnline();
@@ -166,6 +176,29 @@ void netLoop() {
       if (settingsHaveWifi() && clients == 0 && now - lastRetryMs > SETUP_RETRY_MS) beginStation();
       break;
     }
+  }
+}
+
+void netOpenSetup() {
+  if (info.mode == NetMode::Setup || joinActive || restartAtMs) return;
+  startSetup();
+  manualSetup = true;
+  info.manual = true;
+  manualIdleSince = millis();
+  setMessage("Press the button to close this.");
+}
+
+void netCloseSetup() {
+  if (info.mode != NetMode::Setup || !settingsHaveWifi() || joinActive || restartAtMs) return;
+  stopSetup();
+  info.message[0] = 0;
+  lostSinceMs = millis();
+  if (WiFi.status() == WL_CONNECTED) {
+    goOnline();
+  } else {
+    info.mode = NetMode::Connecting;
+    beginStation();
+    changed();
   }
 }
 

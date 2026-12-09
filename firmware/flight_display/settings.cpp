@@ -21,6 +21,7 @@
 static Settings current;
 static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
 static char setupPass[11];
+static volatile uint32_t version;
 
 static void defaults(Settings& s) {
   memset(&s, 0, sizeof s);
@@ -28,6 +29,14 @@ static void defaults(Settings& s) {
   s.lon = DEFAULT_LON;
   s.radiusNm = DEFAULT_RADIUS_NM;
   strlcpy(s.tz, DEFAULT_TZ, sizeof s.tz);
+  s.clock24 = false;
+  s.metric = false;
+  s.brightDay = 100;
+  s.brightNight = DEFAULT_BRIGHT_NIGHT_PCT;
+  s.quietMode = QUIET_DIM;
+  s.quietStart = DEFAULT_QUIET_START;
+  s.quietEnd = DEFAULT_QUIET_END;
+  s.notable = true;
 #ifdef WIFI_SSID
   if (SECRETS_REAL) {
     strlcpy(s.ssid, WIFI_SSID, sizeof s.ssid);
@@ -61,6 +70,17 @@ void settingsLoad() {
       s.radiusNm = p.getUShort("radius", s.radiusNm);
     }
     if (p.isKey("tz")) p.getString("tz", s.tz, sizeof s.tz);
+    if (p.isKey("place")) p.getString("place", s.place, sizeof s.place);
+    if (p.isKey("prefs")) {  // display preferences, all written together
+      s.clock24 = p.getBool("clock24", s.clock24);
+      s.metric = p.getBool("metric", s.metric);
+      s.brightDay = p.getUChar("bDay", s.brightDay);
+      s.brightNight = p.getUChar("bNight", s.brightNight);
+      s.quietMode = p.getUChar("qMode", s.quietMode);
+      s.quietStart = p.getUChar("qStart", s.quietStart);
+      s.quietEnd = p.getUChar("qEnd", s.quietEnd);
+      s.notable = p.getBool("notable", s.notable);
+    }
     p.end();
   }
   portENTER_CRITICAL(&mux);
@@ -95,10 +115,26 @@ bool settingsSave(const Settings& s) {
   if (!p.begin("cfg", false)) return false;
   bool ok = p.putString("ssid", s.ssid) == strlen(s.ssid) && p.putString("pass", s.pass) == strlen(s.pass) &&
             p.putDouble("lat", s.lat) && p.putDouble("lon", s.lon) && p.putUShort("radius", s.radiusNm) &&
-            p.putString("tz", s.tz) == strlen(s.tz);
+            p.putString("tz", s.tz) == strlen(s.tz) && p.putString("place", s.place) == strlen(s.place);
   p.end();
   portENTER_CRITICAL(&mux);
   current = s;
+  version++;
+  portEXIT_CRITICAL(&mux);
+  return ok;
+}
+
+bool settingsSavePrefs(const Settings& s) {
+  Preferences p;
+  if (!p.begin("cfg", false)) return false;
+  bool ok = p.putBool("clock24", s.clock24) && p.putBool("metric", s.metric) && p.putUChar("bDay", s.brightDay) &&
+            p.putUChar("bNight", s.brightNight) && p.putUChar("qMode", s.quietMode) &&
+            p.putUChar("qStart", s.quietStart) && p.putUChar("qEnd", s.quietEnd) && p.putBool("notable", s.notable) &&
+            p.putBool("prefs", true);
+  p.end();
+  portENTER_CRITICAL(&mux);
+  current = s;
+  version++;
   portEXIT_CRITICAL(&mux);
   return ok;
 }
@@ -117,6 +153,8 @@ bool settingsHaveWifi() {
   portEXIT_CRITICAL(&mux);
   return have;
 }
+
+uint32_t settingsVersion() { return version; }
 
 const char* settingsSetupPassword() {
   return setupPass;

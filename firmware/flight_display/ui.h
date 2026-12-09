@@ -12,6 +12,8 @@ struct UiStatus {
   struct tm now;     // local time, valid when timeValid
   uint32_t nowMs;
   float warmth;      // 0 = day palette, 1 = full night warm shift
+  bool clock24;      // settings page preferences
+  bool metric;
 };
 
 bool uiBegin();
@@ -21,4 +23,9 @@ bool uiBegin();
 void uiRender(const Snapshot* snap, const UiStatus& st, bool full);
 // Setup-hotspot screen: Wi-Fi QR code, manual join details, and net status line.
 void uiRenderSetup(const NetInfo& n, const UiStatus& st);
+// QR code for the settings page (http://<ip>/), shown after a 1 s button hold.
+void uiRenderSettingsLink(const NetInfo& n, const UiStatus& st);
+// While the button is held: what letting go now will do, and progress toward
+// setup and factory reset.
+void uiRenderHold(uint32_t heldMs, const UiStatus& st);
 

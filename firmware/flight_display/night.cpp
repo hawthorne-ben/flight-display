@@ -3,6 +3,7 @@
 #include <math.h>
 
 #include "config.h"
+#include "settings.h"
 
 static float rad(float d) { return d * (float)M_PI / 180.0f; }
 static float deg(float r) { return r * 180.0f / (float)M_PI; }
@@ -21,23 +22,26 @@ float sunElevationDeg(time_t utc, double lat, double lon) {
   return deg(asinf(sinf(la) * sinf(dec) + cosf(la) * cosf(dec) * cosf(ha)));
 }
 
-static bool inQuietHours(int hour) {
-  if (QUIET_START_HOUR == QUIET_END_HOUR) return false;
-  return QUIET_START_HOUR > QUIET_END_HOUR ? (hour >= QUIET_START_HOUR || hour < QUIET_END_HOUR)
-                                           : (hour >= QUIET_START_HOUR && hour < QUIET_END_HOUR);
+static bool inQuietHours(const Settings& c, int hour) {
+  if (c.quietMode == QUIET_OFF || c.quietStart == c.quietEnd) return false;
+  return c.quietStart > c.quietEnd ? (hour >= c.quietStart || hour < c.quietEnd)
+                                   : (hour >= c.quietStart && hour < c.quietEnd);
 }
 
-NightLook nightLook(time_t utc, const struct tm& local, double lat, double lon, bool wake) {
-  float el = sunElevationDeg(utc, lat, lon);
+static float pct(uint8_t p, uint8_t lo) { return 255.0f * (p < lo ? lo : p > 100 ? 100 : p) / 100.0f; }
+
+NightLook nightLook(time_t utc, const struct tm& local, const Settings& cfg, bool wake) {
+  float el = sunElevationDeg(utc, cfg.lat, cfg.lon);
   // 0 = night, 1 = day, smoothstep across twilight.
   float t = (el - SUN_NIGHT_DEG) / (SUN_DAY_DEG - SUN_NIGHT_DEG);
   t = t < 0 ? 0 : t > 1 ? 1 : t;
   t = t * t * (3 - 2 * t);
   NightLook n;
   // Geometric between the two levels: the eye hears brightness in ratios.
-  n.brightness = (uint8_t)lroundf(BRIGHT_NIGHT * powf((float)BRIGHT_DAY / BRIGHT_NIGHT, t));
+  float day = pct(cfg.brightDay, 5), night = fminf(pct(cfg.brightNight, 1), day);
+  n.brightness = (uint8_t)lroundf(night * powf(day / night, t));
   n.warmth = NIGHT_WARMTH * (1 - t);
-  n.quiet = inQuietHours(local.tm_hour) && !wake;
-  if (n.quiet) n.brightness = BRIGHT_QUIET;
+  n.quiet = inQuietHours(cfg, local.tm_hour) && !wake;
+  if (n.quiet) n.brightness = cfg.quietMode == QUIET_DARK ? 0 : BRIGHT_QUIET;
   return n;
 }

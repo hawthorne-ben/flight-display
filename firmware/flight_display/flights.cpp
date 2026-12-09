@@ -188,12 +188,10 @@ static float bearingRad(float lat1, float lon1, float lat2, float lon2) {
   return atan2f(sinf(dLon) * cosf(lat2), cosf(lat1) * sinf(lat2) - sinf(lat1) * cosf(lat2) * cosf(dLon));
 }
 
-static bool routePlausible(JsonObject origin, JsonObject dest) {
-  if (origin["latitude"].isNull() || dest["latitude"].isNull()) return true;  // can't tell, trust it
+static bool routePlausible(float oLatD, float oLonD, float dLatD, float dLonD) {
+  if (isnan(oLatD) || isnan(dLatD)) return true;  // can't tell, trust it
   Settings cfg = settingsGet();
   float hLatD = cfg.lat, hLonD = cfg.lon;
-  float oLatD = origin["latitude"].as<float>(), oLonD = origin["longitude"].as<float>();
-  float dLatD = dest["latitude"].as<float>(), dLonD = dest["longitude"].as<float>();
   float toO = geoDistNm(oLatD, oLonD, hLatD, hLonD), toD = geoDistNm(dLatD, dLonD, hLatD, hLonD);
   if (toO < NEAR_END_NM || toD < NEAR_END_NM) return true;
   // Cross-track distance from home to the origin->dest great circle, and home must lie between them.
@@ -217,17 +215,7 @@ static void lookupFailed(int code, uint32_t retryAfterS) {
   Serial.printf("adsbdb: %d, pausing lookups %lu s\n", code, (unsigned long)(ms / 1000));
 }
 
-static const RouteEntry* lookupRoute(const char* cs) {
-  char url[80];
-  snprintf(url, sizeof url, "https://api.adsbdb.com/v0/callsign/%s", cs);
-  JsonDocument doc;
-  uint32_t retryAfter = 0;
-  int code = getJson(url, doc, nullptr, &retryAfter);
-  if (code != 200 && code != 404) {  // adsbdb answers 404 for unknown callsigns
-    lookupFailed(code, retryAfter);
-    return nullptr;
-  }
-
+static RouteEntry& newRoute(const char* cs) {
   RouteEntry& r = routes[routeNext];
   routeNext = (routeNext + 1) % ROUTE_CACHE;
   r = RouteEntry{};
@@ -235,25 +223,96 @@ static const RouteEntry* lookupRoute(const char* cs) {
   r.at = millis();
   r.oLat = r.oLon = r.dLat = r.dLon = NAN;
   copyStr(r.callsign, sizeof r.callsign, cs);
+  return r;
+}
 
-  JsonObject fr = doc["response"]["flightroute"];
-  r.known = code == 200 && !fr.isNull();
-  if (r.known) {
-    copyStr(r.airline, sizeof r.airline, fr["airline"]["name"] | "");
-    if (!routePlausible(fr["origin"], fr["destination"])) {
-      Serial.printf("route: %s %s-%s is nowhere near here, ignoring it\n", cs,
-                    fr["origin"]["iata_code"] | "?", fr["destination"]["iata_code"] | "?");
-      return &r;  // known airline, no airports
-    }
-    airportCode(fr["origin"], r.origin, sizeof r.origin);
-    airportCode(fr["destination"], r.dest, sizeof r.dest);
-    copyStr(r.originCity, sizeof r.originCity, fr["origin"]["municipality"] | "");
-    copyStr(r.destCity, sizeof r.destCity, fr["destination"]["municipality"] | "");
-    r.oLat = fr["origin"]["latitude"] | NAN;
-    r.oLon = fr["origin"]["longitude"] | NAN;
-    r.dLat = fr["destination"]["latitude"] | NAN;
-    r.dLon = fr["destination"]["longitude"] | NAN;
+// adsb.lol's copy of the Virtual Radar Server standing data: routes/<first 2>/<callsign>.json
+// with every stop and its coordinates. Kept fresher than adsbdb (which, for example, still had
+// AS532 as LAX-PDX when it flies ANC-SEA). Fills r's airports from the first leg that passes
+// near home. Returns the HTTP status (404 = callsign not listed).
+static int vrsRoute(const char* cs, RouteEntry& r) {
+  static JsonDocument filter;
+  if (filter.isNull()) {
+    for (const char* k : {"iata", "icao", "location", "lat", "lon"}) filter["_airports"][0][k] = true;
   }
+  char url[96];
+  snprintf(url, sizeof url, "https://vrs-standing-data.adsb.lol/routes/%.2s/%s.json", cs, cs);
+  JsonDocument doc;
+  int code = getJson(url, doc, &filter);
+  if (code != 200) return code;
+  JsonArray ap = doc["_airports"].as<JsonArray>();
+  for (size_t i = 0; i + 1 < ap.size(); i++) {
+    JsonObject o = ap[i], d = ap[i + 1];
+    float oLat = o["lat"] | NAN, oLon = o["lon"] | NAN, dLat = d["lat"] | NAN, dLon = d["lon"] | NAN;
+    if (isnan(oLat) || isnan(dLat) || !routePlausible(oLat, oLon, dLat, dLon)) continue;
+    const char* oi = o["iata"] | "";
+    const char* di = d["iata"] | "";
+    copyStr(r.origin, sizeof r.origin, *oi ? oi : (o["icao"] | ""));
+    copyStr(r.dest, sizeof r.dest, *di ? di : (d["icao"] | ""));
+    copyStr(r.originCity, sizeof r.originCity, o["location"] | "");
+    copyStr(r.destCity, sizeof r.destCity, d["location"] | "");
+    r.oLat = oLat;
+    r.oLon = oLon;
+    r.dLat = dLat;
+    r.dLon = dLon;
+    return 200;
+  }
+  Serial.printf("route: %s (adsb.lol) has no leg near here\n", cs);
+  return 200;
+}
+
+// nullptr on a network error (try again next poll); otherwise a cache entry, which
+// may record that neither source knows the callsign. The route comes from adsb.lol's
+// standing data when it has a leg near here, else adsbdb; the airline name from adsbdb.
+static const RouteEntry* lookupRoute(const char* cs) {
+  static RouteEntry vrs;
+  vrs = RouteEntry{};
+  vrs.oLat = vrs.dLat = NAN;
+  int vcode = vrsRoute(cs, vrs);
+  bool vrsLeg = vcode == 200 && *vrs.origin;
+
+  char url[80];
+  snprintf(url, sizeof url, "https://api.adsbdb.com/v0/callsign/%s", cs);
+  JsonDocument doc;
+  uint32_t retryAfter = 0;
+  int code = getJson(url, doc, nullptr, &retryAfter);
+  if (code != 200 && code != 404) {  // adsbdb answers 404 for unknown callsigns
+    lookupFailed(code, retryAfter);
+    if (!vrsLeg) return nullptr;     // nothing to show yet; ask again next poll
+  }
+
+  RouteEntry& r = newRoute(cs);
+  JsonObject fr = doc["response"]["flightroute"];
+  bool dbKnown = code == 200 && !fr.isNull();
+  if (dbKnown) copyStr(r.airline, sizeof r.airline, fr["airline"]["name"] | "");
+  r.known = dbKnown || vrsLeg;
+  if (vrsLeg) {
+    copyStr(r.origin, sizeof r.origin, vrs.origin);
+    copyStr(r.dest, sizeof r.dest, vrs.dest);
+    copyStr(r.originCity, sizeof r.originCity, vrs.originCity);
+    copyStr(r.destCity, sizeof r.destCity, vrs.destCity);
+    r.oLat = vrs.oLat;
+    r.oLon = vrs.oLon;
+    r.dLat = vrs.dLat;
+    r.dLon = vrs.dLon;
+    return &r;
+  }
+  if (!dbKnown) return &r;
+  float oLat = fr["origin"]["latitude"] | NAN, oLon = fr["origin"]["longitude"] | NAN;
+  float dLat = fr["destination"]["latitude"] | NAN, dLon = fr["destination"]["longitude"] | NAN;
+  if (!routePlausible(oLat, oLon, dLat, dLon)) {
+    Serial.printf("route: %s %s-%s (adsbdb) is nowhere near here, ignoring it\n", cs,
+                  fr["origin"]["iata_code"] | "?", fr["destination"]["iata_code"] | "?");
+    return &r;  // known airline, no airports
+  }
+  airportCode(fr["origin"], r.origin, sizeof r.origin);
+  airportCode(fr["destination"], r.dest, sizeof r.dest);
+  copyStr(r.originCity, sizeof r.originCity, fr["origin"]["municipality"] | "");
+  copyStr(r.destCity, sizeof r.destCity, fr["destination"]["municipality"] | "");
+  r.oLat = oLat;
+  r.oLon = oLon;
+  r.dLat = dLat;
+  r.dLon = dLon;
   return &r;
 }
 
@@ -490,15 +549,18 @@ static void setLead(const Flight* f) {
 // Choose what to show from seenNow and build the snapshot: [0] the pick, then
 // the next best.
 static void pick(Snapshot& s) {
-  float radius = fmaxf(1, settingsGet().radiusNm);
+  Settings cfg = settingsGet();
+  float radius = fmaxf(1, cfg.radiusNm);
   int cur = -1, best = -1, anyBest = -1;  // best not recently shown; best of the rest regardless
   float scores[MAX_TRACKED];
   for (uint8_t i = 0; i < seenCount; i++) {
     Flight& f = seenNow[i];
     f.notable = classify(f);
+    if (!cfg.notable && f.notable != Notable::Emergency) f.notable = Notable::None;  // turned off on the settings page
     if (!strcmp(f.hex, lead.hex)) {
       cur = i;
-      if (f.notable < lead.reason) f.notable = lead.reason;  // stays a "first" all visit
+      if (f.notable < lead.reason && (cfg.notable || lead.reason == Notable::Emergency))
+        f.notable = lead.reason;  // stays a "first" all visit
       lead.reason = f.notable;                                // and can escalate (squawk 7700)
     }
     scores[i] = score(f, radius);

@@ -19,6 +19,7 @@ struct NetInfo {
   bool joining;        // trying credentials from the setup page
   char message[72];    // one line of status for the screen and the page, may be empty
   char ip[16];         // station IP when online
+  bool manual;         // setup hotspot opened from the button (the saved network still works)
 };
 
 void netBegin();
@@ -29,3 +30,9 @@ uint32_t netVersion();  // changes whenever netInfo() would render differently
 // Start trying new credentials (from the setup/settings page). On success they're saved
 // and the device restarts; on failure the old network is resumed and `message` explains.
 bool netJoin(const char* ssid, const char* pass);
+
+// Open the setup hotspot on request (button), keeping the saved network: it stays
+// up until closed, new Wi-Fi is saved, or MANUAL_SETUP_IDLE_MS passes with no phone.
+void netOpenSetup();
+// Close a hotspot opened with netOpenSetup() and go back to normal.
+void netCloseSetup();

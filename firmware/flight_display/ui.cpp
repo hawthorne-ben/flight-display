@@ -155,6 +155,8 @@ static int16_t drawArrow(int16_t x, int16_t midY, int16_t len, uint16_t color, i
   return x + len;
 }
 
+static const char* friendlyType(const char* code);
+
 // ---------------------------------------------------------------- shared pieces
 
 struct Brand {
@@ -170,14 +172,26 @@ static Brand brandFor(const Flight& f) {
 
 // Clock at the top of the panel, with a status dot when something's wrong:
 // red = no Wi-Fi, amber = last poll failed or data is stale.
+// "5:42" (12 h, with *ampm set to "AM"/"PM") or "17:42" (24 h, *ampm "").
+static void clockText(const struct tm& t, bool clock24, char* out, size_t n, const char** ampm) {
+  if (clock24) {
+    snprintf(out, n, "%d:%02d", t.tm_hour, t.tm_min);
+    *ampm = "";
+  } else {
+    int h = t.tm_hour % 12;
+    snprintf(out, n, "%d:%02d", h ? h : 12, t.tm_min);
+    *ampm = t.tm_hour < 12 ? "AM" : "PM";
+  }
+}
+
 static void drawClock(const Snapshot* s, const UiStatus& st) {
   int16_t x = MARGIN, y = 44;
   if (st.timeValid) {
     char t[8];
-    int h = st.now.tm_hour % 12;
-    snprintf(t, sizeof t, "%d:%02d", h ? h : 12, st.now.tm_min);
+    const char* ampm;
+    clockText(st.now, st.clock24, t, sizeof t, &ampm);
     x = drawText(x, y, &SerifMed30, TEXT, t);
-    x = drawText(x + 6, y, &Mono12, MUTED, st.now.tm_hour < 12 ? "AM" : "PM");
+    if (*ampm) x = drawText(x + 6, y, &Mono12, MUTED, ampm);
   } else {
     x = drawText(x, y, &SerifMed30, MUTED, "--:--");
   }
@@ -287,9 +301,11 @@ static void drawIdentity(const Flight& f, const Brand& b) {
 }
 
 // "Los Angeles -> Seattle" in the largest size that fits; airport codes under it.
-static void formatClock(const struct tm& t, char* out, size_t n) {
-  int h = t.tm_hour % 12;
-  snprintf(out, n, "%d:%02d %s", h ? h : 12, t.tm_min, t.tm_hour < 12 ? "AM" : "PM");
+static void formatClock(const struct tm& t, bool clock24, char* out, size_t n) {
+  char hm[8];
+  const char* ampm;
+  clockText(t, clock24, hm, sizeof hm, &ampm);
+  snprintf(out, n, *ampm ? "%s %s" : "%s", hm, ampm);
 }
 
 // Flight progress under the city names: origin code, a line flown in the
@@ -327,7 +343,7 @@ static bool drawProgress(const Flight& f, const Brand& b, const UiStatus& st) {
     struct tm et;
     localtime_r(&eta, &et);
     char clock[12];
-    formatClock(et, clock, sizeof clock);
+    formatClock(et, st.clock24, clock, sizeof clock);
     snprintf(line, sizeof line, "lands %s " AA_DOT " %s", clock, dur);
   } else {
     snprintf(line, sizeof line, mins < 1 ? "%s" : "%s to go", dur);
@@ -369,7 +385,13 @@ static bool drawRouteBlock(const Flight& f, const Brand& b, const UiStatus& st) 
     x = drawArrow(x + 6, 142 - 6, 16, MUTED, 5);
     drawText(x + 6, 142, &Mono16, MUTED, f.dest);
   } else if (f.route != Lookup::Pending) {
-    drawText(COL_X, 142, &SerifReg18, MUTED, "Route not listed");
+    // No route: say what we do know, where it's headed and whether it's
+    // climbing, then note the route quietly.
+    const char* vert = f.vertRateFpm >= 300 ? ", climbing" : f.vertRateFpm <= -300 ? ", descending" : ", level";
+    char line[48];
+    snprintf(line, sizeof line, "Heading %s%s", compass(f.trackDeg), vert);
+    drawText(COL_X, 142, &SerifReg18, TEXT, line);
+    drawText(COL_X, 166, &Mono12, MUTED, "ROUTE NOT LISTED");
   }  // Pending: leave blank rather than flash "unknown" for a second
   return false;
 }
@@ -497,36 +519,41 @@ static void drawDirArrow(int16_t cx, int16_t cy, int16_t len, float deg, uint16_
                   lroundf(hy - dx * wing), color);
 }
 
-static void drawStats(const Flight& f, const Brand& b) {
+// Distance in the chosen units: "1.8" + "nm", or "3.3" + "km".
+static float distIn(float nm, bool metric) { return metric ? nm * 1.852f : nm; }
+static const char* distUnit(bool metric) { return metric ? "km" : "nm"; }
+
+static void drawStats(const Flight& f, const Brand& b, bool metric) {
   constexpr int16_t col2 = COL_X + COL_W / 2, y1 = 232, y2 = 260;
   char buf[16];
 
-  withCommas(f.altFt, buf, sizeof buf);
+  withCommas(metric ? (int32_t)lroundf(f.altFt * 0.3048f) : f.altFt, buf, sizeof buf);
   int16_t x = drawText(COL_X, y1, &Mono16, TEXT, buf);
-  x = drawText(x + 4, y1, &Mono12, MUTED, "ft");
+  x = drawText(x + 4, y1, &Mono12, MUTED, metric ? "m" : "ft");
   if (abs(f.vertRateFpm) >= 300)
     drawText(x + 4, y1, &Mono16, f.vertRateFpm > 0 ? GOOD : b.accent, f.vertRateFpm > 0 ? AA_UP : AA_DOWN);
 
-  snprintf(buf, sizeof buf, "%d", (int)lroundf(f.speedKt));
+  snprintf(buf, sizeof buf, "%d", (int)lroundf(metric ? f.speedKt * 1.852f : f.speedKt));
   x = drawText(col2, y1, &Mono16, TEXT, buf);
-  drawText(x + 4, y1, &Mono12, MUTED, "kt");
+  drawText(x + 4, y1, &Mono12, MUTED, metric ? "km/h" : "kt");
 
   // Distance and direction as one line: 1.8 nm away NW, then an arrow that way
-  snprintf(buf, sizeof buf, "%.1f", f.distNm);
+  snprintf(buf, sizeof buf, "%.1f", distIn(f.distNm, metric));
   x = drawText(COL_X, y2, &Mono16, TEXT, buf);
-  x = drawText(x + 4, y2, &Mono12, MUTED, "nm away");
+  x = drawText(x + 4, y2, &Mono12, MUTED, metric ? "km away" : "nm away");
   x = drawText(x + 8, y2, &Mono16, TEXT, compass(f.bearingDeg));
   drawDirArrow(x + 16, y2 - 6, 18, f.bearingDeg, b.accent);
 }
 
-static void drawOthers(const Snapshot& s) {
+static void drawOthers(const Snapshot& s, bool metric) {
   uint8_t others = s.count > 3 ? 2 : s.count - 1;
   if (!others) return;
   char line[96] = "ALSO  ", num[16], part[32];
   for (uint8_t i = 0; i < others; i++) {
     const Flight& f = s.flights[1 + i];
     flightNumber(displayName(f), num, sizeof num);
-    snprintf(part, sizeof part, "%s%s %.1fnm", i ? "  " AA_DOT "  " : "", num, f.distNm);
+    snprintf(part, sizeof part, "%s%s %.1f%s", i ? "  " AA_DOT "  " : "", num, distIn(f.distNm, metric),
+             distUnit(metric));
     strlcat(line, part, sizeof line);
   }
   drawFitted(COL_X, 300, &Mono12, MUTED, line, COL_W);
@@ -615,7 +642,8 @@ static void renderColumn(const Snapshot* s, const UiStatus& st) {
     if (!s->ok) {
       drawMessage("Can't reach flight data", s->error);
     } else {
-      snprintf(detail, sizeof detail, "Nothing within %d nm", (int)settingsGet().radiusNm);
+      snprintf(detail, sizeof detail, "Nothing within %.0f %s", distIn(settingsGet().radiusNm, st.metric),
+               distUnit(st.metric));
       drawMessage("Nothing nearby", detail);
     }
   } else {
@@ -624,7 +652,12 @@ static void renderColumn(const Snapshot* s, const UiStatus& st) {
     drawIdentity(f, b);
     drawBadge(f, b);
     bool progress = drawRouteBlock(f, b, st);
-    const char* type = f.type == Lookup::Known && *f.typeName ? f.typeName : "";
+    // Model: the full name from adsbdb, else a plain name for the type code, else the code itself.
+    const char* type = f.type == Lookup::Known && *f.typeName ? f.typeName
+                       : friendlyType(f.typeCode)                 ? friendlyType(f.typeCode)
+                       : *f.typeCode                              ? f.typeCode
+                       : f.speedKt < 150                          ? "Small aircraft"  // same guess as the drawing
+                                                                  : "";
     bool hasRoute = f.route == Lookup::Known && *f.origin && *f.dest;
     // With the progress row, the type and divider sit lower so the type has
     // equal room above and below.
@@ -633,8 +666,8 @@ static void renderColumn(const Snapshot* s, const UiStatus& st) {
     if (*type && hasRoute) drawFitted(COL_X, typeY, &SerifReg22, TEXT, type, COL_W);
     else if (*type) drawFitted(COL_X, 108, &SerifSemi22, TEXT, type, COL_W);
     c->drawFastHLine(COL_X, dividerY, COL_W, DIVIDER);
-    drawStats(f, b);
-    drawOthers(*s);
+    drawStats(f, b, st.metric);
+    drawOthers(*s, st.metric);
   }
 }
 
@@ -666,13 +699,40 @@ void uiRender(const Snapshot* s, const UiStatus& st, bool full) {
 
 // ---------------------------------------------------------------- setup screen
 
-static int16_t qrX, qrY, qrScale;
+static int16_t qrX, qrY, qrScale, qrTile, qrTileX, qrTileY;
 
 static void drawQr(esp_qrcode_handle_t q) {
   int n = esp_qrcode_get_size(q);
   for (int y = 0; y < n; y++)
     for (int x = 0; x < n; x++)
       if (esp_qrcode_get_module(q, x, y)) c->fillRect(qrX + x * qrScale, qrY + y * qrScale, qrScale, qrScale, 0x0000);
+}
+
+// QR code on a white tile, scaled to fill it with a >= 12 px quiet zone.
+static void drawQrTile(const char* payload, int16_t tileX, int16_t tileY, int16_t tile) {
+  c->fillRoundRect(tileX, tileY, tile, tile, 10, 0xFFFF);
+  qrTile = tile;
+  qrTileX = tileX;
+  qrTileY = tileY;
+  esp_qrcode_config_t cfg = ESP_QRCODE_CONFIG_DEFAULT();
+  cfg.max_qrcode_version = 6;
+  cfg.display_func = [](esp_qrcode_handle_t q) {
+    int modules = esp_qrcode_get_size(q);
+    qrScale = (qrTile - 24) / modules;
+    int16_t size = modules * qrScale;
+    qrX = qrTileX + (qrTile - size) / 2;
+    qrY = qrTileY + (qrTile - size) / 2;
+    drawQr(q);
+  };
+  esp_qrcode_generate(&cfg, payload);
+}
+
+static void drawCornerClock(const UiStatus& st) {
+  if (!st.timeValid) return;
+  char t[12];
+  const char* ampm;
+  clockText(st.now, st.clock24, t, sizeof t, &ampm);
+  drawRight(RIGHT, 30, &Mono16, MUTED, t);
 }
 
 // Wi-Fi QR payload; \ ; , : " must be escaped in the SSID and password.
@@ -696,32 +756,15 @@ void uiRenderSetup(const NetInfo& n, const UiStatus& st) {
   if (!c || !c->getBuffer()) return;
   c->fillScreen(BG);
 
-  if (st.timeValid) {
-    char t[12];
-    int h = st.now.tm_hour % 12;
-    snprintf(t, sizeof t, "%d:%02d", h ? h : 12, st.now.tm_min);
-    drawRight(RIGHT, 30, &Mono16, MUTED, t);
-  }
+  drawCornerClock(st);
 
-  // QR code on a white tile. Version 3-4 (29-33 modules) for this payload, plus a quiet zone.
   constexpr int16_t tile = 236, tileX = MARGIN, tileY = 42;
-  c->fillRoundRect(tileX, tileY, tile, tile, 10, 0xFFFF);
   char payload[128];
   wifiQrText(n.apSsid, n.apPass, payload, sizeof payload);
-  esp_qrcode_config_t cfg = ESP_QRCODE_CONFIG_DEFAULT();
-  cfg.max_qrcode_version = 6;
-  cfg.display_func = [](esp_qrcode_handle_t q) {
-    int modules = esp_qrcode_get_size(q);
-    qrScale = (tile - 24) / modules;  // >= 12 px quiet zone each side
-    int16_t size = modules * qrScale;
-    qrX = tileX + (tile - size) / 2;
-    qrY = tileY + (tile - size) / 2;
-    drawQr(q);
-  };
-  esp_qrcode_generate(&cfg, payload);
+  drawQrTile(payload, tileX, tileY, tile);
 
   constexpr int16_t x = tileX + tile + 22, w = RIGHT - x;
-  drawText(x, 76, &SerifSemi36, TEXT, "Set up");
+  drawText(x, 76, &SerifSemi36, TEXT, n.manual ? "Change" : "Set up");
   drawText(x, 110, &SerifSemi36, TEXT, "Wi-Fi");
   if (n.joining) {
     drawFitted(x, 140, &SerifReg18, TEXT, "Trying your network...", w);
@@ -742,5 +785,67 @@ void uiRenderSetup(const NetInfo& n, const UiStatus& st) {
 
   if (n.message[0]) drawFitted(MARGIN, 306, &SerifReg18, ACCENT, n.message, CONTENT_W);
 
+  displayPush(c->getBuffer());
+}
+
+// ---------------------------------------------------------------- button screens
+
+void uiRenderSettingsLink(const NetInfo& n, const UiStatus& st) {
+  if (!c || !c->getBuffer()) return;
+  c->fillScreen(BG);
+  drawCornerClock(st);
+  constexpr int16_t tile = 236, tileX = MARGIN, tileY = 42;
+  constexpr int16_t x = tileX + tile + 22, w = RIGHT - x;
+  drawText(x, 76, &SerifSemi36, TEXT, "Settings");
+  if (!*n.ip) {
+    drawText(x, 112, &SerifReg18, TEXT, "Not on Wi-Fi yet.");
+    drawText(x, 134, &SerifReg18, TEXT, "Hold the button 3 s");
+    drawText(x, 156, &SerifReg18, TEXT, "to set it up.");
+  } else {
+    char url[40];
+    snprintf(url, sizeof url, "http://%s/", n.ip);
+    drawQrTile(url, tileX, tileY, tile);
+    drawText(x, 112, &SerifReg18, TEXT, "Scan with a phone");
+    drawText(x, 134, &SerifReg18, TEXT, "on the same Wi-Fi.");
+    drawText(x, 216, &Mono12, MUTED, "OR OPEN");
+    drawFitted(x, 238, &Mono16, TEXT, n.ip, w);
+    drawFitted(x, 260, &Mono16, TEXT, HOSTNAME ".local", w);
+  }
+  drawFitted(MARGIN, 306, &SerifReg18, MUTED, "Press the button to go back.", CONTENT_W);
+  tintRect(0, 0, SCREEN_W, SCREEN_H, st.warmth);
+  displayPush(c->getBuffer());
+}
+
+void uiRenderHold(uint32_t heldMs, const UiStatus& st) {
+  if (!c || !c->getBuffer()) return;
+  c->fillScreen(BG);
+  // What letting go does now, as the headline.
+  bool resetting = heldMs >= HOLD_SETUP_MS + 2000;
+  const char* title = heldMs < HOLD_SETTINGS_MS ? "Keep holding..."
+                      : heldMs < HOLD_SETUP_MS  ? "Let go for settings"
+                      : !resetting              ? "Let go for Wi-Fi setup"
+                                                : "Factory reset";
+  drawCenteredIn(0, SCREEN_W, 120, &SerifSemi36, resetting ? BAD : TEXT, title);
+  char detail[48];
+  if (resetting) {
+    uint32_t left = (FACTORY_RESET_HOLD_MS - heldMs + 999) / 1000;
+    snprintf(detail, sizeof detail, "in %lu s. Let go to cancel.", (unsigned long)left);
+  } else {
+    snprintf(detail, sizeof detail, "1 s settings " AA_DOT " 3 s Wi-Fi " AA_DOT " 10 s reset");
+  }
+  drawCenteredIn(0, SCREEN_W, 156, &SerifReg18, MUTED, detail);
+
+  // Progress to the reset, with marks at the settings and setup points.
+  constexpr int16_t x0 = 60, x1 = SCREEN_W - 60, y = 210;
+  float p = fminf(1.0f, (float)heldMs / FACTORY_RESET_HOLD_MS);
+  c->fillRect(x0, y - 1, x1 - x0, 3, DIVIDER);
+  c->fillRect(x0, y - 1, (int16_t)((x1 - x0) * p), 3, resetting ? BAD : ACCENT);
+  static const uint32_t marks[] = {HOLD_SETTINGS_MS, HOLD_SETUP_MS};
+  for (uint32_t mark : marks) {
+    int16_t mx = x0 + (int16_t)((x1 - x0) * (float)mark / FACTORY_RESET_HOLD_MS);
+    c->fillCircle(mx, y, 5, heldMs >= mark ? ACCENT : DIVIDER);
+  }
+  c->fillCircle(x1, y, 5, resetting ? BAD : DIVIDER);
+  tintRect(0, 0, SCREEN_W, SCREEN_H, st.warmth);
   displayPush(c->getBuffer());
 }

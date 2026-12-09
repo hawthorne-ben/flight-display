@@ -13,5 +13,7 @@ struct NightLook {
   bool quiet;          // quiet hours: hold the animation still
 };
 
+struct Settings;
 // `local` is local time (for quiet hours); `wake` lifts quiet hours (something worth a look).
-NightLook nightLook(time_t utc, const struct tm& local, double lat, double lon, bool wake);
+// Location, levels and quiet hours come from `cfg`.
+NightLook nightLook(time_t utc, const struct tm& local, const Settings& cfg, bool wake);

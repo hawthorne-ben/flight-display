@@ -67,12 +67,19 @@ static bool present(uint32_t now) {
 
 static int lastMinute = -1;
 static uint32_t lastNetVersion = 0;
+static uint32_t lastSettingsVersion = 0;
 static int lastBrightness = -1;
 static uint32_t nextFrameMs, frames, frameMsTotal;
 static uint32_t nextStatusMs = 0;
+// The user button: hold 1 s for the settings QR, 3 s for the setup hotspot,
+// 10 s for factory reset. While held, a screen says what letting go will do.
+enum class Overlay : uint8_t { None, Hold, SettingsLink };
+static Overlay overlay = Overlay::None;
+static uint32_t overlayUntilMs;   // SettingsLink timeout
 static uint32_t buttonDownMs = 0;
+static uint32_t nextHoldFrameMs;
 
-static NightLook look{BRIGHT_DAY, 0, false};
+static NightLook look{255, 0, false};
 
 static UiStatus readStatus() {
   UiStatus st{};
@@ -82,6 +89,9 @@ static UiStatus readStatus() {
   st.timeValid = t > 1700000000;  // NTP has synced
   if (st.timeValid) localtime_r(&t, &st.now);
   st.warmth = look.warmth;
+  Settings cfg = settingsGet();
+  st.clock24 = cfg.clock24;
+  st.metric = cfg.metric;
   return st;
 }
 
@@ -90,26 +100,61 @@ static void updateNight(const UiStatus& st) {
   if (!st.timeValid) return;  // stay at day settings until the clock is known
   Settings cfg = settingsGet();
   bool wake = haveSnap && snap.count && snap.flights[0].notable != Notable::None;
-  look = nightLook(time(nullptr), st.now, cfg.lat, cfg.lon, wake);
+  look = nightLook(time(nullptr), st.now, cfg, wake);
   if (look.brightness != lastBrightness) {
     displaySetBrightness(look.brightness);
     lastBrightness = look.brightness;
   }
 }
 
-// Hold the button for FACTORY_RESET_HOLD_MS to forget Wi-Fi and settings.
-static void checkFactoryReset(uint32_t now) {
-  if (digitalRead(PIN_RESET_BUTTON) == LOW) {
+// Returns true when the screen should go back to normal (overlay closed).
+static bool handleButton(uint32_t now, const UiStatus& st) {
+  bool down = digitalRead(PIN_RESET_BUTTON) == LOW;
+  if (down) {
     if (!buttonDownMs) buttonDownMs = now;
-    else if (now - buttonDownMs > FACTORY_RESET_HOLD_MS) {
+    uint32_t held = now - buttonDownMs;
+    if (held > FACTORY_RESET_HOLD_MS) {
       Serial.println("factory reset");
       settingsFactoryReset();
       delay(200);
       ESP.restart();
     }
-  } else {
-    buttonDownMs = 0;
+    if (held >= 300 && (int32_t)(now - nextHoldFrameMs) >= 0) {  // ignore taps and bounce
+      overlay = Overlay::Hold;
+      nextHoldFrameMs = now + 100;
+      uiRenderHold(held, st);
+    }
+    return false;
   }
+  if (!buttonDownMs) {
+    if (overlay == Overlay::SettingsLink && (int32_t)(now - overlayUntilMs) >= 0) {
+      overlay = Overlay::None;
+      return true;
+    }
+    return false;
+  }
+  // Released.
+  uint32_t held = now - buttonDownMs;
+  buttonDownMs = 0;
+  if (held < 50) return false;  // bounce
+  NetMode mode = netInfo().mode;
+  if (held >= HOLD_SETUP_MS) {
+    overlay = Overlay::None;
+    if (mode == NetMode::Setup) netCloseSetup();
+    else netOpenSetup();
+    return true;
+  }
+  if (held >= HOLD_SETTINGS_MS) {
+    overlay = Overlay::SettingsLink;
+    overlayUntilMs = now + SETTINGS_QR_MS;
+    uiRenderSettingsLink(netInfo(), st);
+    return false;
+  }
+  // A short press closes whatever the button opened.
+  bool hadOverlay = overlay != Overlay::None;
+  overlay = Overlay::None;
+  if (mode == NetMode::Setup && netInfo().manual) netCloseSetup();
+  return hadOverlay;
 }
 
 void setup() {
@@ -137,7 +182,6 @@ void loop() {
   uint32_t now = millis();
   netLoop();
   portalLoop();
-  checkFactoryReset(now);
 
   bool redraw = false;
   bool wasNotable = haveSnap && snap.count && snap.flights[0].notable != Notable::None;
@@ -151,11 +195,22 @@ void loop() {
   UiStatus st = readStatus();
   int minute = st.timeValid ? st.now.tm_hour * 60 + st.now.tm_min : -1;
   bool isNotable = haveSnap && snap.count && snap.flights[0].notable != Notable::None;
-  if (minute != lastMinute || isNotable != wasNotable) {
+  bool settingsChanged = settingsVersion() != lastSettingsVersion;
+  lastSettingsVersion = settingsVersion();
+  if (minute != lastMinute || isNotable != wasNotable || settingsChanged) {
     lastMinute = minute;
     updateNight(st);
     st.warmth = look.warmth;
     redraw = true;  // clock, and the stale-data dot
+  }
+
+  Overlay before = overlay;
+  if (handleButton(now, st)) redraw = true;
+  if (before == Overlay::None && overlay != Overlay::None && lastBrightness < 80) {
+    displaySetBrightness(80);  // the hold screen has to be readable during quiet hours
+    lastBrightness = 80;
+  } else if (before != Overlay::None && overlay == Overlay::None) {
+    updateNight(st);  // back to the sun's level
   }
 
   // The flight task is alive and backing off in 1 s steps; silence while online means it's stuck.
@@ -170,7 +225,9 @@ void loop() {
   // UI_FPS, pushing only the panel. The setup screen doesn't animate, and
   // nothing moves during quiet hours.
   NetInfo n = netInfo();
-  if (n.mode == NetMode::Setup) {
+  if (overlay != Overlay::None) {
+    // the hold screen / settings QR is up; the flight screen waits underneath
+  } else if (n.mode == NetMode::Setup) {
     if (redraw) uiRenderSetup(n, st);
   } else if (redraw || (!look.quiet && (int32_t)(now - nextFrameMs) >= 0)) {
     nextFrameMs = now + 1000 / UI_FPS;

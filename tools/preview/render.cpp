@@ -234,6 +234,31 @@ int main(int argc, char** argv) {
     strcpy(s.error, "adsb.lol is rate limiting");
     render("23_cant_reach", s, st);
   }
+  outName = "24_hold_setup.ppm";
+  uiRenderHold(3400, st);
+  outName = "25_hold_reset.ppm";
+  uiRenderHold(7200, st);
+  {
+    NetInfo on{};
+    on.mode = NetMode::Online;
+    strcpy(on.ip, "192.168.1.42");
+    outName = "26_settings_link.ppm";
+    uiRenderSettingsLink(on, st);
+  }
+  {
+    NetInfo m = n;
+    m.manual = true;
+    strcpy(m.message, "Press the button to close this.");
+    outName = "27_change_wifi.ppm";
+    uiRenderSetup(m, st);
+  }
+  {
+    UiStatus mt = st;
+    mt.metric = true;
+    mt.clock24 = true;
+    render("28_metric_24h", one({"ASA331", "N915AK", "B39M", "Boeing 737 MAX 9", 4200, -900, 182, 1.8f, 305, 162,
+                                 "Alaska Airlines", "LAX", "Los Angeles", "SEA", "Seattle"}, 2), mt);
+  }
   UiStatus off = st;
   off.wifi = false;
   outName = "14_connecting.ppm";
