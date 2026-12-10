@@ -804,7 +804,9 @@ static void fetchTask(void*) {
     groundDownloadStep();  // a few satellite tiles at a time until home is covered
     heartbeatMs = millis();
     while (millis() - start < wait) {  // in steps, so the heartbeat shows we're alive while backing off
-      vTaskDelay(pdMS_TO_TICKS(1000));
+      // Downloading the ground for a new home: keep at it between polls.
+      if (groundStatus().loading) groundDownloadStep();
+      else vTaskDelay(pdMS_TO_TICKS(1000));
       heartbeatMs = millis();
     }
   }

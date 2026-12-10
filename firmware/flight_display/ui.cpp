@@ -905,6 +905,24 @@ static void drawLoaderPlane(const UiStatus& st) {
 // Loader text: animated dots and pips for Wi-Fi, clock, flights. Clears its own
 // box so animation frames can redraw just this.
 static constexpr int16_t LOADER_Y = U(140), LOADER_H = U(82);
+// Downloading the ground around a new home: a progress bar and the tile count.
+static void drawGroundLoader(const UiStatus& st) {
+  c->fillRect(COL_X, LOADER_Y, COL_W, LOADER_H, BG);
+  const char* title = "Downloading the ground";
+  int dots = (st.nowMs / 400) % 4;
+  char line[40];
+  snprintf(line, sizeof line, "%s%.*s", title, dots, "...");
+  drawText(COL_X + (COL_W - textWidth(&SerifSemi22, title)) / 2, U(160), &SerifSemi22, TEXT, line);
+  int want = st.groundWant > 0 ? st.groundWant : 1, have = st.groundHave < want ? st.groundHave : want;
+  char detail[48];
+  snprintf(detail, sizeof detail, "%d of %d map tiles", have, want);
+  drawCenteredIn(COL_X, COL_W, U(188), &SerifReg18, MUTED, detail);
+  int16_t bw = COL_W * 3 / 4, bx = COL_X + (COL_W - bw) / 2, by = U(206), bh = U(6);
+  c->fillRoundRect(bx, by, bw, bh, bh / 2, DIVIDER);
+  int16_t fw = (int16_t)((int32_t)bw * have / want);
+  if (fw >= bh) c->fillRoundRect(bx, by, fw, bh, bh / 2, ACCENT);
+}
+
 static void drawLoaderText(const UiStatus& st, const char* title, const char* detail) {
   c->fillRect(COL_X, LOADER_Y, COL_W, LOADER_H, BG);
   int dots = (st.nowMs / 400) % 4;
@@ -1021,7 +1039,9 @@ void uiRender(const Snapshot* s, const UiStatus& st, bool full) {
   // Loading: the panel is still (home, the weather, the 747), so only full
   // frames draw it; the animation frames just tick the status dots.
   if (s || full) renderPanel(s, st);  // tinted as it's drawn
-  if (!s) {
+  if (!s && st.groundLoading) {
+    drawGroundLoader(st);
+  } else if (!s) {
     char joining[48];
     snprintf(joining, sizeof joining, "Joining %s", settingsGet().ssid);
     drawLoaderText(st, st.wifi ? "Looking up" : "Connecting", st.wifi ? "Checking the sky" : joining);

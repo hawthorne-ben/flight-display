@@ -74,7 +74,7 @@ footer{text-align:center;font-size:12px;color:var(--muted);margin-top:24px}foote
 <p class="hint">In Google Maps, long-press (or right-click) a spot and tap the coordinates to copy them.</p>
 </details>
 <label for="radius">Watch radius <span class="val" id="radiusVal"></span></label>
-<input id="radius" type="range" min="1" max="20" step="1">
+<input id="radius" type="range" min="1" max="13" step="1">
 <p class="hint">How far out a plane can be and still show. Under the approach, 5 to 9 miles catches arrivals without far-off traffic.</p>
 <label for="tz">Time zone</label>
 <select id="tz">

@@ -68,6 +68,7 @@ void settingsLoad() {
       s.lat = p.getDouble("lat", s.lat);
       s.lon = p.getDouble("lon", s.lon);
       s.radiusNm = p.getUShort("radius", s.radiusNm);
+      if (s.radiusNm < 1 || s.radiusNm > MAX_RADIUS_NM) s.radiusNm = s.radiusNm < 1 ? 1 : MAX_RADIUS_NM;  // older, larger limit
     }
     if (p.isKey("tz")) p.getString("tz", s.tz, sizeof s.tz);
     if (p.isKey("place")) p.getString("place", s.place, sizeof s.place);

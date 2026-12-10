@@ -62,8 +62,11 @@ Both boards use partition tables with two OTA app slots (`default_8MB`, and
 `app3M_fat9M_16MB` with a 9.9 MB FAT partition for assets). On the Feather, airline
 logos live in LittleFS on the 1.5 MB `spiffs` partition, flashed separately with
 `tools/fs/flash.sh`; on the final board they're on the 9.9 MB data partition (formatted
-LittleFS) and read into PSRAM at boot, as are the satellite tiles around home, so drawing
-never waits on flash. The SD card isn't used. About 1.4 MB is left per slot
+LittleFS) and read into PSRAM at boot, so drawing never waits on flash. The ground
+imagery is on the SD card: USGS aerial photos (public domain, US only) at z12-z14 and a
+USGS road map for the night lights, all downloaded for the watch radius on first boot or
+when home or the radius changes, behind a "Downloading the ground" progress screen. The
+Feather keeps Sentinel-2 tiles at z12 on its flash. About 1.4 MB is left per slot
 for the planned features (LVGL or extra fonts, a JPEG decoder for photos, map data). Large
 assets such as fonts, map outlines and airline colours go on the FAT partition, not in
 the app image.
@@ -166,7 +169,8 @@ credentials and location, background retry of the old network, and factory reset
 
 The settings page (`http://flightdisplay.local` or the IP address) has:
 - **Location:** address search (OpenStreetMap Nominatim, run in the phone's browser),
-  which also sets the time zone (Open-Meteo), plus a coordinates fallback and a radius slider.
+  which also sets the time zone (Open-Meteo), plus a coordinates fallback and a radius
+  slider (1-13 nm, i.e. up to 15 miles; the ground download grows with its square).
 - **Display:** 12- or 24-hour clock, units (ft/kt/nm or m/km/h/km), day and night
   brightness, quiet hours (off, dim, or screen off, with start and end hours), and the
   "worth a look" switch. Emergencies always show.

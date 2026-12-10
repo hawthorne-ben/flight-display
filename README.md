@@ -130,7 +130,13 @@ BOARD=es3c43p tools/preview/run.sh   # 800x480
 ```
 
 It compiles `ui.cpp` against small Arduino stubs and renders the sample snapshots
-in `tools/preview/render.cpp`. Edit those to try out edge cases.
+in `tools/preview/render.cpp`. Edit those to try out edge cases. The ground comes from
+`tools/ground/fetch.py`, which downloads only what's missing: Sentinel-2 tiles for the
+Feather, and for the ES3C43P the same USGS photos and road maps the board plans for
+(around a generic Seattle home, plus Nob Hill in San Francisco). Keep them out of git.
+
+`python3 tools/preview/review.py` serves the samples at http://localhost:8765 for
+review and comments.
 
 ## Airline logos
 

@@ -213,7 +213,7 @@ void command(char* line) {
   else if (word(p, "sunset")) preset(10, 15, 18, 0, 40);
   else if (word(p, "overcast-day")) preset(11, 20, 12, 0, 100);
   else if (word(p, "partly-day")) preset(6, 21, 11, 0, 45);
-  else if (word(p, "clear-night")) preset(8, 10, 23, 0, 0);
+  else if (word(p, "clear-night")) preset(8, 10, 22, 30, 0);  // before quiet hours (23:00), which hold the screen still
   else if (word(p, "overcast-night")) preset(12, 10, 21, 0, 100);
   else changed = false, Serial.println("sim: unknown; try 'sim help'");
   if (changed) version++;

@@ -9,6 +9,9 @@
 #define DEFAULT_LAT 47.6062
 #define DEFAULT_LON -122.3321
 #define DEFAULT_RADIUS_NM 6
+// 15 statute miles. Farther planes are specks, and the ground imagery to cover the
+// radius grows with its square (~1,200 tiles at 13 nm).
+#define MAX_RADIUS_NM 13
 #define DEFAULT_TZ "PST8PDT,M3.2.0,M11.1.0"
 
 // Wi-Fi recovery

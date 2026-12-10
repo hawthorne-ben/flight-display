@@ -394,6 +394,26 @@ int main(int argc, char** argv) {
     }
   }
 
+  // San Francisco's Nob Hill at 4,000 ft, night and day: do the lights follow the streets?
+  {
+    struct Nb {
+      const char* name;
+      float elev;
+    } nbs[] = {{"58_nob_hill_4000ft_night", -25}, {"58b_nob_hill_4000ft_day", 40}};
+    for (const Nb& n : nbs) {
+      UiStatus sk = st;
+      sk.cloudCover = 0;
+      sk.sunElevDeg = n.elev;
+      sk.sunAzDeg = n.elev < 0 ? 20 : 190;
+      sk.warmth = n.elev < -6 ? 1 : 0;
+      Snapshot snap = one({"ASA331", "N915AK", "B39M", "Boeing 737 MAX 9", 4000, -900, 182, 1.8f, 305, 162,
+                           "Alaska Airlines", "LAX", "Los Angeles", "SEA", "Seattle"}, 2);
+      snap.flights[0].lat = 37.7930f;
+      snap.flights[0].lon = -122.4161f;
+      render(n.name, snap, sk);
+    }
+  }
+
   // Clear-sky ground shadows: where the sun puts them.
   {
     struct Sh {
@@ -428,6 +448,16 @@ int main(int argc, char** argv) {
   off.sunAzDeg = 210;
   outName = "14b_connecting_clear.ppm";
   uiRender(nullptr, off, true);
+
+  UiStatus dl = st;  // first boot, or home moved: downloading the ground
+  dl.groundLoading = true;
+  dl.groundHave = 412;
+  dl.groundWant = 1187;
+  dl.cloudCover = 20;
+  dl.sunElevDeg = 30;
+  dl.sunAzDeg = 210;
+  outName = "14c_downloading_ground.ppm";
+  uiRender(nullptr, dl, true);
 }
 
 // Frames for the review GIF: flight, loading, nothing nearby; 10 fps.

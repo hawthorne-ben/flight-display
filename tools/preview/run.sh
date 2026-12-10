@@ -5,8 +5,8 @@
 #   BOARD=es3c43p tools/preview/run.sh  800x480 final board
 set -e
 case "${BOARD:-feather}" in
-  feather) BOARD_DEF=BOARD_FEATHER_V2_HX8357; LOGO=44 ;;
-  es3c43p) BOARD_DEF=BOARD_ES3C43P; LOGO=72 ;;
+  feather) BOARD_DEF=BOARD_FEATHER_V2_HX8357; LOGO=44; GROUND=out ;;
+  es3c43p) BOARD_DEF=BOARD_ES3C43P; LOGO=72; GROUND=out/usgs ;;
   *) echo "BOARD: feather or es3c43p"; exit 1 ;;
 esac
 cd "$(dirname "$0")"
@@ -16,12 +16,17 @@ PNGDEC="${PNGDEC:-$HOME/Documents/Arduino/libraries/PNGdec/src}"
 JPEGDEC="${JPEGDEC:-$HOME/Documents/Arduino/libraries/JPEGDEC/src}"
 mkdir -p out/obj
 # Satellite ground for the samples, around the preview's (public, generic) Seattle home.
-python3 ../ground/fetch.py 47.62 -122.32 out 4  # only fetches what's missing
+# Only fetches what's missing. The Feather draws EOX at z12, the ES3C43P USGS z12-z14.
+if [ "$GROUND" = out ]; then python3 ../ground/fetch.py 47.62 -122.32 out 4
+else  # road maps need numpy and Pillow
+  PY="uv run -q --with pillow --with numpy python"
+  $PY ../ground/fetch.py --usgs 47.62 -122.32 "$GROUND" 6
+  $PY ../ground/fetch.py --usgs 37.793 -122.4161 "$GROUND" 1; fi  # Nob Hill samples
 # PNGdec's zlib is C; build it separately. Logos come from assets/fs/44 (tools/logos/build.py).
 for f in adler32 crc32 infback inffast inflate inftrees zutil; do
   clang -w -c "$PNGDEC/$f.c" -I "$PNGDEC" -o out/obj/$f.o
 done
-clang++ -std=c++17 -w -DARDUINO=10819 -D$BOARD_DEF -DASSET_ROOT="\"$PWD/../../assets/fs/$LOGO\"" -DGROUND_ROOT="\"$PWD/out\"" \
+clang++ -std=c++17 -w -DARDUINO=10819 -D$BOARD_DEF -DASSET_ROOT="\"$PWD/../../assets/fs/$LOGO\"" -DGROUND_ROOT="\"$PWD/$GROUND\"" \
   -I stub -I "$GFX" -I "$FW" -I "$PNGDEC" -I "$JPEGDEC" \
   render.cpp "$FW/ui.cpp" "$FW/airlines.cpp" "$FW/planes.cpp" "$FW/logos.cpp" "$FW/clouds.cpp" "$FW/ground.cpp" \
   "$PNGDEC/PNGdec.cpp" "$JPEGDEC/JPEGDEC.cpp" \

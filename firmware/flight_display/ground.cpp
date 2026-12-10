@@ -1,6 +1,7 @@
 #include "ground.h"
 
 #include <JPEGDEC.h>
+#include <PNGdec.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -8,11 +9,16 @@
 
 #ifdef ARDUINO_ARCH_ESP32
 #include <Arduino.h>
+
+#include <algorithm>
 #include <HTTPClient.h>
 #include <LittleFS.h>
 #include <WiFiClientSecure.h>
+#ifdef GROUND_ON_SD
+#include <SD.h>
+#include <SPI.h>
+#endif
 
-#include "board.h"
 #include "settings.h"
 #endif
 
@@ -30,20 +36,63 @@ float groundMetresPerLayerPx(double lat) {
   return (float)(40075016.686 * cos(lat * M_PI / 180) / WORLD / 2);
 }
 
+int groundLevelFor(float scale) {
+  int z = GROUND_ZOOM;
+  while (z < GROUND_MAX_ZOOM && (float)(1 << (z - GROUND_ZOOM)) < scale * 0.999f) z++;
+  return z;
+}
+
 static volatile uint32_t version = 1;
 static volatile uint32_t clearGen = 1;  // bumps only when the tiles on flash are wiped
 uint32_t groundVersion() { return version; }
 
-static void tilePath(char* out, size_t n, int tx, int ty) {
-  snprintf(out, n, "/ground/%d/%d_%d.jpg", GROUND_ZOOM, tx, ty);
+// SD (FAT): a folder per column keeps folders small. Flash: one folder per zoom.
+static void tilePath(char* out, size_t n, int z, int tx, int ty) {
+#ifdef GROUND_ON_SD
+  snprintf(out, n, "/ground/%d/%d/%d.jpg", z, tx, ty);
+#else
+  snprintf(out, n, "/ground/%d/%d_%d.jpg", z, tx, ty);
+#endif
 }
+
+// Road maps: 2 bits a road px, 128 bytes a row, 64 KB an area. Same layout on SD and in the preview.
+static constexpr size_t ROAD_BYTES = ROAD_PX * ROAD_PX / 4;
+static void roadPath(char* out, size_t n, int ax, int ay) { snprintf(out, n, "/ground/roads/%d/%d.bin", ax, ay); }
+
+// ---------------------------------------------------------------- storage
+
+#ifdef ARDUINO_ARCH_ESP32
+#ifdef GROUND_ON_SD
+static fs::FS& store = SD;
+static volatile bool storeReady;  // mounted by the fetch task; the UI reads only after
+// The SD card, on its own SPI bus: reading it doesn't touch flash or stall the panel.
+static bool storeMount() {
+  static bool tried;
+  if (storeReady || tried) return storeReady;
+  tried = true;
+  SPI.begin(PIN_SD_SCLK, PIN_SD_MISO, PIN_SD_MOSI, PIN_SD_CS);
+  storeReady = SD.begin(PIN_SD_CS, SPI, 20000000) || SD.begin(PIN_SD_CS, SPI, 4000000);
+  if (storeReady)
+    Serial.printf("ground: SD card, %u MB free\n", (unsigned)((SD.totalBytes() - SD.usedBytes()) >> 20));
+  else
+    Serial.println("ground: no SD card, so no imagery");
+  return storeReady;
+}
+#else
+static fs::FS& store = LittleFS;
+static bool storeReady() { return LittleFS.totalBytes() > 0; }
+static bool storeMount() { return storeReady(); }
+#define storeReady storeReady()
+#endif
+#endif
 
 // ---------------------------------------------------------------- reading
 
 // Whole file into memory (PSRAM on the board). Returns length, 0 if absent. Caller frees.
 static size_t readFile(const char* path, uint8_t** out) {
 #ifdef ARDUINO_ARCH_ESP32
-  File f = LittleFS.open(path, "r");
+  if (!storeReady) return 0;
+  File f = store.open(path, "r");
   if (!f) return 0;
   size_t n = f.size();
   *out = (uint8_t*)heap_caps_malloc(n, MALLOC_CAP_SPIRAM);
@@ -54,7 +103,7 @@ static size_t readFile(const char* path, uint8_t** out) {
   n = f.read(*out, n);
   f.close();
   return n;
-#else  // host preview: GROUND_ROOT holds /ground/<z>/<x>_<y>.jpg
+#else  // host preview: GROUND_ROOT holds the same layout as the device
 #ifndef GROUND_ROOT
   return 0;
 #else
@@ -85,6 +134,33 @@ static int drawMcu(JPEGDRAW* d) {
   return 1;
 }
 
+// USGS serves PNG for some tiles (those with partly no imagery, it seems); the
+// rest, and all of EOX, are JPEG. Stored as served, whatever the file is called.
+static bool isPng(const uint8_t* d, size_t n) { return n > 8 && d[0] == 0x89 && d[1] == 'P' && d[2] == 'N' && d[3] == 'G'; }
+static bool isJpeg(const uint8_t* d, size_t n) { return n > 100 && d[0] == 0xFF && d[1] == 0xD8 && d[2] == 0xFF; }
+
+static PNG* png;  // ~45 KB of decoder state; PSRAM on the board
+static int drawPngLine(PNGDRAW* d) {
+  if (d->y >= GROUND_TILE || d->iWidth != GROUND_TILE) return 0;
+  // Transparent (no imagery): dark water, as the sea would look. PNGdec wants 0x00BBGGRR.
+  png->getLineAsRGB565(d, (uint16_t*)d->pUser + d->y * GROUND_TILE, PNG_RGB565_LITTLE_ENDIAN, 0x2D1E0A);
+  return 1;
+}
+static bool decodePng(uint8_t* data, size_t n, uint16_t* px) {
+  if (!png) {
+#ifdef ARDUINO_ARCH_ESP32
+    void* mem = heap_caps_malloc(sizeof(PNG), MALLOC_CAP_SPIRAM);
+    if (mem) png = new (mem) PNG();
+#else
+    png = new PNG();
+#endif
+  }
+  if (!png || png->openRAM(data, (int)n, drawPngLine) != PNG_SUCCESS) return false;
+  bool ok = png->getWidth() == GROUND_TILE && png->getHeight() == GROUND_TILE && png->decode(px, 0) == PNG_SUCCESS;
+  png->close();
+  return ok;
+}
+
 // A few decoded tiles (128 KB each); zoomed out, a row of the view crosses up to 3.
 // The bigger screen sees more at once, and on the S3 re-reading a tile means a
 // flash read, which stalls the RGB panel (see JPEG_CACHE below).
@@ -94,7 +170,7 @@ static constexpr int SLOTS = GROUND_SLOTS;
 static constexpr int SLOTS = 6;
 #endif
 struct Slot {
-  int tx, ty;
+  int z, tx, ty;
   uint32_t used;
   uint16_t* px;
   bool full;
@@ -103,7 +179,7 @@ static Slot slots[SLOTS];
 static uint32_t useClock;
 // Recent misses, so a sky over unloaded ground doesn't hit flash every block.
 static struct {
-  int tx, ty;
+  int z, tx, ty;
   uint32_t ver;
 } misses[24];
 static int missNext;
@@ -113,7 +189,7 @@ static JPEGDEC* jpeg;
 // per tile, not every time a slot is reused. Needed on boards whose display scans
 // PSRAM continuously (the ES3C43P): any flash access pauses PSRAM and the panel
 // tears. GROUND_JPEG_CACHE_KB 0 turns it off.
-#if defined(GROUND_JPEG_CACHE_KB) && GROUND_JPEG_CACHE_KB > 0
+#if defined(ARDUINO_ARCH_ESP32) && defined(GROUND_JPEG_CACHE_KB) && GROUND_JPEG_CACHE_KB > 0
 #define JPEG_CACHE 1
 // Shared by the UI task (groundTile) and the fetch task (preloading).
 static SemaphoreHandle_t jpegLock = xSemaphoreCreateMutex();  // before either task runs
@@ -123,11 +199,11 @@ static volatile bool jpegAll;
 static volatile uint32_t jpegAllGen;
 static constexpr size_t JPEG_BUDGET = (size_t)GROUND_JPEG_CACHE_KB * 1024;
 static struct JpegEntry {
-  int tx, ty;
+  int z, tx, ty;
   uint32_t ver, used;
   uint8_t* data;
   size_t n;
-} jpegs[(2 * 7 + 1) * (2 * 7 + 1)];  // every tile a plan can hold (MAX_R 7)
+} jpegs[225];  // LRU within JPEG_BUDGET; enough entries for a whole flash plan
 static size_t jpegBytes;
 static uint32_t jpegClock;
 
@@ -138,10 +214,10 @@ static void jpegDrop(JpegEntry& e) {
 }
 
 // Returns the cached bytes (owned by the cache) or nullptr.
-static const uint8_t* jpegGet(int tx, int ty, size_t& n) {
+static const uint8_t* jpegGet(int z, int tx, int ty, size_t& n) {
   for (JpegEntry& e : jpegs) {
     if (e.data && e.ver != clearGen) jpegDrop(e);  // home moved, tiles were wiped
-    if (e.data && e.tx == tx && e.ty == ty) {
+    if (e.data && e.z == z && e.tx == tx && e.ty == ty) {
       e.used = ++jpegClock;
       n = e.n;
       return e.data;
@@ -151,7 +227,7 @@ static const uint8_t* jpegGet(int tx, int ty, size_t& n) {
 }
 
 // Takes ownership of data; returns false (caller frees) if it can't be kept.
-static bool jpegPut(int tx, int ty, uint8_t* data, size_t n) {
+static bool jpegPut(int z, int tx, int ty, uint8_t* data, size_t n) {
   if (n > JPEG_BUDGET) return false;
   while (jpegBytes + n > JPEG_BUDGET) {
     JpegEntry* old = nullptr;
@@ -163,7 +239,7 @@ static bool jpegPut(int tx, int ty, uint8_t* data, size_t n) {
   }
   for (JpegEntry& e : jpegs)
     if (!e.data) {
-      e = {tx, ty, clearGen, ++jpegClock, data, n};
+      e = {z, tx, ty, clearGen, ++jpegClock, data, n};
       jpegBytes += n;
       return true;
     }
@@ -171,14 +247,14 @@ static bool jpegPut(int tx, int ty, uint8_t* data, size_t n) {
 }
 #endif
 
-const uint16_t* groundTile(int tx, int ty) {
+const uint16_t* groundTile(int z, int tx, int ty) {
   for (Slot& s : slots)
-    if (s.full && s.tx == tx && s.ty == ty) {
+    if (s.full && s.z == z && s.tx == tx && s.ty == ty) {
       s.used = ++useClock;
       return s.px;
     }
   for (auto& m : misses)
-    if (m.ver == version && m.tx == tx && m.ty == ty) return nullptr;
+    if (m.ver == version && m.z == z && m.tx == tx && m.ty == ty) return nullptr;
 
   Slot* slot = &slots[0];
   for (Slot& s : slots)
@@ -201,7 +277,7 @@ const uint16_t* groundTile(int tx, int ty) {
   bool ok = false;
   if (slot->px && jpeg) {
     char path[48];
-    tilePath(path, sizeof path, tx, ty);
+    tilePath(path, sizeof path, z, tx, ty);
     uint8_t* data = nullptr;
     size_t n = 0;
     bool owned = true;
@@ -209,7 +285,7 @@ const uint16_t* groundTile(int tx, int ty) {
     // Decode straight from the cached bytes while holding the lock, so the
     // fetch task can't evict them mid-decode.
     if (jpegLock) xSemaphoreTake(jpegLock, portMAX_DELAY);
-    const uint8_t* hit = jpegGet(tx, ty, n);
+    const uint8_t* hit = jpegGet(z, tx, ty, n);
     bool skipFlash = !hit && jpegAll && jpegAllGen == clearGen;
     if (hit) {
       data = (uint8_t*)hit;
@@ -221,7 +297,9 @@ const uint16_t* groundTile(int tx, int ty) {
 #else
     if (!data) n = readFile(path, &data);
 #endif
-    if (n && jpeg->openRAM(data, (int)n, drawMcu)) {
+    if (n && isPng(data, n)) {
+      ok = decodePng(data, n, slot->px);
+    } else if (n && jpeg->openRAM(data, (int)n, drawMcu)) {
       jpeg->setPixelType(RGB565_LITTLE_ENDIAN);
       jpeg->setUserPointer(slot->px);
       ok = jpeg->getWidth() == GROUND_TILE && jpeg->getHeight() == GROUND_TILE && jpeg->decode(0, 0, 0);
@@ -232,17 +310,18 @@ const uint16_t* groundTile(int tx, int ty) {
       if (jpegLock) xSemaphoreGive(jpegLock);
     } else if (ok) {
       if (jpegLock) xSemaphoreTake(jpegLock, portMAX_DELAY);
-      if (jpegPut(tx, ty, data, n)) owned = false;
+      if (jpegPut(z, tx, ty, data, n)) owned = false;
       if (jpegLock) xSemaphoreGive(jpegLock);
     }
 #endif
     if (owned) free(data);
   }
   if (!ok) {
-    misses[missNext] = {tx, ty, version};
+    misses[missNext] = {z, tx, ty, version};
     missNext = (missNext + 1) % 24;
     return nullptr;
   }
+  slot->z = z;
   slot->tx = tx;
   slot->ty = ty;
   slot->full = true;
@@ -250,14 +329,15 @@ const uint16_t* groundTile(int tx, int ty) {
   return slot->px;
 }
 
-bool groundPixel(int gx, int gy, uint16_t& out) {
-  static int lastTx = INT32_MIN, lastTy;
+bool groundPixel(int z, int gx, int gy, uint16_t& out) {
+  static int lastZ, lastTx = INT32_MIN, lastTy;
   static uint32_t lastVer, lastUse;
   static const uint16_t* last;
   int tx = gx >> 8, ty = gy >> 8;
   // Fast path: same tile as last time, and its slot hasn't been reused since.
-  if (!(tx == lastTx && ty == lastTy && lastVer == version && lastUse == useClock)) {
-    last = groundTile(tx, ty);
+  if (!(z == lastZ && tx == lastTx && ty == lastTy && lastVer == version && lastUse == useClock)) {
+    last = groundTile(z, tx, ty);
+    lastZ = z;
     lastTx = tx;
     lastTy = ty;
     lastVer = version;
@@ -268,6 +348,61 @@ bool groundPixel(int gx, int gy, uint16_t& out) {
   return true;
 }
 
+// ---------------------------------------------------------------- roads
+
+#ifdef GROUND_ROADS
+// A few road maps in PSRAM; a view rarely spans more than four areas.
+static struct RoadSlot {
+  int ax, ay;
+  uint32_t ver, used;
+  uint8_t* map;  // nullptr: not loaded (or absent: see missing)
+  bool missing;
+} roadSlots[4];
+static uint32_t roadClock;
+
+static const RoadSlot* roadArea(int ax, int ay) {
+  for (RoadSlot& r : roadSlots)
+    if (r.ver == version && r.ax == ax && r.ay == ay) {
+      r.used = ++roadClock;
+      return &r;
+    }
+  RoadSlot* r = &roadSlots[0];
+  for (RoadSlot& s : roadSlots)
+    if (s.used < r->used) r = &s;
+  free(r->map);
+  *r = {ax, ay, version, ++roadClock, nullptr, true};
+  char path[48];
+  roadPath(path, sizeof path, ax, ay);
+  uint8_t* data = nullptr;
+  size_t n = readFile(path, &data);
+  if (n == ROAD_BYTES) {
+    r->map = data;
+    r->missing = false;
+  } else {
+    free(data);
+  }
+  return r;
+}
+
+int groundRoadAt(int rx, int ry) {
+  static int lastAx = INT32_MIN, lastAy;
+  static uint32_t lastUse;
+  static const RoadSlot* last;
+  const int ax = rx >> 9, ay = ry >> 9;
+  if (!(ax == lastAx && ay == lastAy && last && last->used == lastUse && last->ver == version)) {
+    last = roadArea(ax, ay);
+    lastAx = ax;
+    lastAy = ay;
+    lastUse = last->used;
+  }
+  if (last->missing) return -1;
+  const int x = rx & (ROAD_PX - 1), y = ry & (ROAD_PX - 1);
+  return (last->map[y * (ROAD_PX / 4) + (x >> 2)] >> ((x & 3) * 2)) & 3;
+}
+#else
+int groundRoadAt(int, int) { return -1; }
+#endif
+
 // ---------------------------------------------------------------- downloading
 
 static GroundStatus status;
@@ -276,20 +411,35 @@ GroundStatus groundStatus() { return status; }
 #ifdef ARDUINO_ARCH_ESP32
 
 static constexpr size_t KEEP_FREE = 96 * 1024;  // leave room on flash for everything else
-static constexpr int MAX_R = 7;                 // tiles out from home (15x15)
+// The widest view (ui.cpp groundZoom's floor), which needs the most ground around a plane.
+static constexpr float MIN_SCALE = 0.36f * UI_SCALE_NUM / UI_SCALE_DEN;
 
+struct PlanTile {
+  uint8_t z;
+  bool roads;  // a road map for this z13 area, not a photo
+  int32_t x, y;
+  float d;  // distance from home, in tiles at its zoom (for ordering)
+};
 struct Plan {
   float lat = NAN, lon = NAN;
   int radiusNm = -1;
-  int cx, cy, r;
-  int16_t order[(2 * MAX_R + 1) * (2 * MAX_R + 1)][2];  // offsets, nearest first
+  PlanTile* t = nullptr;
   int count, next;
   int failed;        // downloads that failed on this pass
   uint32_t endedMs;  // when a pass with failures ended (0 = not yet)
+  uint32_t passMs;   // when this pass started, for the rate in the log
+  int passGot;
 };
 static constexpr uint32_t RETRY_MS = 10UL * 60 * 1000;
+
+static void planPath(char* out, size_t n, const PlanTile& t) {
+  if (t.roads) roadPath(out, n, t.x, t.y);
+  else tilePath(out, n, t.z, t.x, t.y);
+}
 static Plan plan;
 
+#ifndef GROUND_ON_SD
+// Flash is small: when home moves, the old tiles go.
 static void clearTiles() {
   char dir[24];
   snprintf(dir, sizeof dir, "/ground/%d", GROUND_ZOOM);
@@ -310,17 +460,7 @@ static void clearTiles() {
   version++;
 }
 
-// Work out which tiles to have for the current home and watch radius.
-static void replan(const Settings& cfg) {
-  float lat = roundf(cfg.lat * 100) / 100, lon = roundf(cfg.lon * 100) / 100;
-  double x, y;
-  groundLayerPx(cfg.lat, cfg.lon, x, y);
-  int cx = (int)(x / 2 / GROUND_TILE), cy = (int)(y / 2 / GROUND_TILE);
-  float tileM = groundMetresPerLayerPx(cfg.lat) * 2 * GROUND_TILE;
-  int r = (int)ceilf((cfg.radiusNm + 2) * 1852 / tileM);
-  r = r < 1 ? 1 : r > MAX_R ? MAX_R : r;
-
-  // Home moved (beyond ~1 km): the old tiles are of somewhere else.
+static void clearIfHomeMoved(int cx, int cy) {
   char home[48] = "";
   File h = LittleFS.open("/ground/home", "r");
   if (h) {
@@ -329,103 +469,285 @@ static void replan(const Settings& cfg) {
   }
   char want[48];
   snprintf(want, sizeof want, "%d,%d,%d", GROUND_ZOOM, cx, cy);
-  if (strcmp(home, want)) {
-    if (*home) Serial.println("ground: home moved, clearing old tiles");
-    LittleFS.mkdir("/ground");
-    char dir[24];
-    snprintf(dir, sizeof dir, "/ground/%d", GROUND_ZOOM);
-    LittleFS.mkdir(dir);
-    clearTiles();
-    File w = LittleFS.open("/ground/home", "w");
-    if (w) {
-      w.print(want);
-      w.close();
+  if (!strcmp(home, want)) return;
+  if (*home) Serial.println("ground: home moved, clearing old tiles");
+  LittleFS.mkdir("/ground");
+  char dir[24];
+  snprintf(dir, sizeof dir, "/ground/%d", GROUND_ZOOM);
+  LittleFS.mkdir(dir);
+  clearTiles();
+  File w = LittleFS.open("/ground/home", "w");
+  if (w) {
+    w.print(want);
+    w.close();
+  }
+}
+#endif
+
+// Which tiles to have: at each zoom, every tile within the watch radius plus the
+// ground a view centred on a plane at the edge would show (half the screen's
+// diagonal, at the widest scale that zoom is used for). Coarsest zoom first, so
+// the map is usable early; nearest first within each.
+static void replan(const Settings& cfg) {
+  double hx, hy;
+  groundLayerPx(cfg.lat, cfg.lon, hx, hy);
+#ifndef GROUND_ON_SD
+  clearIfHomeMoved((int)(hx / 2 / GROUND_TILE), (int)(hy / 2 / GROUND_TILE));
+#endif
+  const float mpl = groundMetresPerLayerPx(cfg.lat);  // metres per screen px at scale 1
+  const float halfDiag = 0.5f * sqrtf((float)SCREEN_W * SCREEN_W + (float)SCREEN_H * SCREEN_H);
+  const float radiusM = cfg.radiusNm * 1852.0f;
+
+  // Count, then fill.
+  int count = 0;
+  for (int pass = 0; pass < 2; pass++) {
+    count = 0;
+    for (int z = GROUND_ZOOM; z <= GROUND_MAX_ZOOM; z++) {
+      const int k = 1 << (z - GROUND_ZOOM);
+      const float scaleMin = z == GROUND_ZOOM ? MIN_SCALE : k / 2.0f;
+      const float tileM = mpl * 2 * GROUND_TILE / k;
+      const float reach = (radiusM + halfDiag * mpl / scaleMin) / tileM;  // in tiles
+      const double cxf = hx / 2 / GROUND_TILE * k, cyf = hy / 2 / GROUND_TILE * k;
+      const int r = (int)ceilf(reach) + 1;
+      for (int ty = (int)cyf - r; ty <= (int)cyf + r; ty++)
+        for (int tx = (int)cxf - r; tx <= (int)cxf + r; tx++) {
+          float d = (float)hypot(tx + 0.5 - cxf, ty + 0.5 - cyf);
+          if (d > reach + 0.71f) continue;  // tile entirely outside
+          if (pass) plan.t[count] = {(uint8_t)z, false, tx, ty, d};
+          count++;
+#ifdef GROUND_ROADS
+          if (z == ROAD_AREA_ZOOM) {  // and its road map, fetched after all the photos
+            if (pass) plan.t[count] = {(uint8_t)z, true, tx, ty, d};
+            count++;
+          }
+#endif
+        }
+    }
+    if (!pass) {
+      free(plan.t);
+      plan.t = (PlanTile*)heap_caps_malloc(count * sizeof(PlanTile), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+      if (!plan.t) plan.t = (PlanTile*)malloc(count * sizeof(PlanTile));
+      if (!plan.t) {
+        plan.count = 0;
+        return;
+      }
     }
   }
+  std::sort(plan.t, plan.t + count,
+            [](const PlanTile& a, const PlanTile& b) {
+              return a.roads != b.roads ? b.roads : a.z != b.z ? a.z < b.z : a.d < b.d;
+            });
 
-  plan.lat = lat;
-  plan.lon = lon;
+  plan.lat = roundf(cfg.lat * 100) / 100;
+  plan.lon = roundf(cfg.lon * 100) / 100;
   plan.radiusNm = cfg.radiusNm;
-  plan.cx = cx;
-  plan.cy = cy;
-  plan.r = r;
-  plan.count = 0;
-  for (int dy = -r; dy <= r; dy++)
-    for (int dx = -r; dx <= r; dx++) {
-      plan.order[plan.count][0] = dx;
-      plan.order[plan.count][1] = dy;
-      plan.count++;
-    }
-  auto d2 = [](const int16_t* o) { return o[0] * o[0] + o[1] * o[1]; };
-  for (int i = 1; i < plan.count; i++)  // insertion sort by distance, small list
-    for (int j = i; j > 0 && d2(plan.order[j - 1]) > d2(plan.order[j]); j--) {
-      int16_t a = plan.order[j][0], b = plan.order[j][1];
-      plan.order[j][0] = plan.order[j - 1][0];
-      plan.order[j][1] = plan.order[j - 1][1];
-      plan.order[j - 1][0] = a;
-      plan.order[j - 1][1] = b;
-    }
+  plan.count = count;
   plan.next = 0;
   plan.failed = 0;
   plan.endedMs = 0;
-  status = {0, plan.count, false};
+  plan.passMs = millis();
+  plan.passGot = 0;
+  status = {0, count, false, false};
+  uint32_t t0 = millis();
   char path[48];
-  for (int i = 0; i < plan.count; i++) {
-    tilePath(path, sizeof path, cx + plan.order[i][0], cy + plan.order[i][1]);
-    if (LittleFS.exists(path)) status.have++;
+  for (int i = 0; i < count; i++) {
+    planPath(path, sizeof path, plan.t[i]);
+    if (store.exists(path)) status.have++;
   }
-  Serial.printf("ground: %d of %d tiles around home on flash\n", status.have, status.want);
+  status.loading = status.have < status.want;
+  Serial.printf("ground: %d of %d tiles (z%d-%d) around home stored, checked in %lu ms\n", status.have, status.want,
+                GROUND_ZOOM, GROUND_MAX_ZOOM, (unsigned long)(millis() - t0));
 }
 
-static bool download(int tx, int ty) {
-  char url[160], path[48], tmp[48];
-  snprintf(url, sizeof url, "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2023_3857/default/g/%d/%d/%d.jpg",
-           GROUND_ZOOM, ty, tx);
-  tilePath(path, sizeof path, tx, ty);
-  snprintf(tmp, sizeof tmp, "/ground/%d/part", GROUND_ZOOM);
-  WiFiClientSecure client;
-  client.setInsecure();  // public imagery; skip certificate pinning
-  HTTPClient http;
-  http.setConnectTimeout(8000);
-  http.setTimeout(10000);
-  if (!http.begin(client, url)) {
-    Serial.printf("ground: tile %d,%d: http.begin failed\n", tx, ty);
-    return false;
+enum class Got { Tile, Failed, None };
+
+// One tile, over a connection kept open between tiles: a TLS handshake costs
+// far more than a 30 KB tile.
+static WiFiClientSecure* client;
+static HTTPClient* http;
+static void httpInit() {
+  if (client) return;
+  client = new WiFiClientSecure;
+  client->setInsecure();  // public imagery; skip certificate pinning
+  http = new HTTPClient;
+  http->setReuse(true);  // reconnects by itself when the host changes
+  http->setConnectTimeout(8000);
+  http->setTimeout(10000);
+}
+
+static Got download(int z, int tx, int ty) {
+  httpInit();
+  char url[160], path[48];
+#ifdef GROUND_USGS
+  snprintf(url, sizeof url,
+           "https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/%d/%d/%d", z, ty, tx);
+#else
+  snprintf(url, sizeof url, "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2023_3857/default/g/%d/%d/%d.jpg", z,
+           ty, tx);
+#endif
+  tilePath(path, sizeof path, z, tx, ty);
+  const char* tmp = "/ground/part";
+  if (!http->begin(*client, url)) {
+    Serial.printf("ground: z%d %d,%d: http.begin failed\n", z, tx, ty);
+    return Got::Failed;
   }
-  int code = http.GET();
-  bool ok = false;
+  static const char* keep[] = {"Content-Type"};
+  http->collectHeaders(keep, 1);
+  int code = http->GET();
+  Got got = Got::Failed;
   if (code == 200) {
-    File f = LittleFS.open(tmp, "w");
+#ifdef GROUND_ON_SD
+    char dir[32];
+    snprintf(dir, sizeof dir, "/ground/%d/%d", z, tx);
+    if (!store.exists(dir)) {
+      store.mkdir("/ground");
+      snprintf(dir, sizeof dir, "/ground/%d", z);
+      store.mkdir(dir);
+      snprintf(dir, sizeof dir, "/ground/%d/%d", z, tx);
+      store.mkdir(dir);
+    }
+#endif
+    File f = store.open(tmp, "w");
     if (f) {
-      int n = http.writeToStream(&f);
+      int n = http->writeToStream(&f);
       f.close();
       // A real JPEG, however small: open ocean compresses to under 1 KB, so size
       // alone can't tell a tile from an error page. Check the JPEG start marker.
       bool jpeg = false;
+      uint8_t head[4] = {};
       if (n > 100) {
-        File r = LittleFS.open(tmp, "r");
-        uint8_t head[3] = {};
+        File r = store.open(tmp, "r");
         if (r) {
-          r.read(head, 3);
+          r.read(head, 4);
           r.close();
         }
-        jpeg = head[0] == 0xFF && head[1] == 0xD8 && head[2] == 0xFF;
+        jpeg = isJpeg(head, n) || isPng(head, n);
       }
-      ok = jpeg && LittleFS.rename(tmp, path);
-      if (!ok) {
-        LittleFS.remove(tmp);
-        Serial.printf("ground: tile %d,%d: wrote %d bytes, not kept\n", tx, ty, n);
+      bool renamed = jpeg && store.rename(tmp, path);
+      if (renamed) {
+        got = Got::Tile;
+      } else {
+        store.remove(tmp);
+        Serial.printf("ground: z%d %d,%d: wrote %d bytes (%s, starts %02x%02x%02x%02x), %s\n", z, tx, ty, n,
+                      http->header("Content-Type").c_str(), head[0], head[1], head[2], head[3],
+                      jpeg ? "rename failed" : "not an image");
       }
     } else {
-      Serial.printf("ground: tile %d,%d: can't open %s for writing\n", tx, ty, tmp);
+      Serial.printf("ground: z%d %d,%d: can't open %s for writing\n", z, tx, ty, tmp);
     }
+  } else if (code == 404) {
+    got = Got::None;  // no imagery there (outside the US, open sea): nothing to fetch
   } else {
-    Serial.printf("ground: tile %d,%d failed (%d %s), heap %u, largest block %u\n", tx, ty, code,
-                  http.errorToString(code).c_str(), (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
+    Serial.printf("ground: z%d %d,%d failed (%d %s), heap %u, largest block %u\n", z, tx, ty, code,
+                  http->errorToString(code).c_str(), (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
   }
-  http.end();
-  return ok;
+  http->end();  // keeps the connection open when the server allows it
+  return got;
 }
+
+#ifdef GROUND_ROADS
+// The road map for z13 area (ax, ay): three images of the area at z14 detail from
+// the National Map's transportation service, one per class (it ignores requests
+// to restyle, so the class comes from which request a line is in), combined into
+// a 2-bit class map. At dpi 32 every class draws 2 px wide, a city street's
+// width: a freeway gets more and brighter lights, not a wider band.
+static PNG* roadPng;  // the fetch task's own decoder: the UI task's may be mid-decode
+static uint8_t* roadMap;
+static uint16_t roadLine[ROAD_PX];
+static int roadClass;
+static int drawRoadLine(PNGDRAW* d) {
+  if (d->y >= ROAD_PX || d->iWidth != ROAD_PX) return 0;
+  roadPng->getLineAsRGB565(d, roadLine, PNG_RGB565_LITTLE_ENDIAN, 0x000000);  // transparent: black
+  uint8_t* row = roadMap + d->y * (ROAD_PX / 4);
+  for (int x = 0; x < ROAD_PX; x++) {
+    const uint16_t c = roadLine[x];
+    if (((c >> 11) + ((c >> 5) & 63) / 2 + (c & 31)) < 12) continue;  // background or a faint edge
+    uint8_t& b = row[x >> 2];
+    const int sh = (x & 3) * 2;
+    if (((b >> sh) & 3) < roadClass) b = (b & ~(3 << sh)) | (roadClass << sh);
+  }
+  return 1;
+}
+
+static Got downloadRoads(int ax, int ay) {
+  httpInit();
+  if (!roadPng) {
+    void* mem = heap_caps_malloc(sizeof(PNG), MALLOC_CAP_SPIRAM);
+    if (mem) roadPng = new (mem) PNG();
+  }
+  if (!roadMap) roadMap = (uint8_t*)heap_caps_malloc(ROAD_BYTES, MALLOC_CAP_SPIRAM);
+  if (!roadPng || !roadMap) return Got::Failed;
+  memset(roadMap, 0, ROAD_BYTES);
+  const double R = 20037508.342789244, s = 2 * R / (1 << ROAD_AREA_ZOOM);
+  const double x0 = -R + ax * s, x1 = x0 + s, y1 = R - ay * s, y0 = y1 - s;
+  static const struct {
+    int cls;
+    const char* layers;
+  } groups[] = {{1, "32"}, {2, "30,31,33"}, {3, "29"}};  // local streets; arterials and ramps; freeways
+  for (const auto& g : groups) {
+    char url[400];
+    snprintf(url, sizeof url,
+             "https://carto.nationalmap.gov/arcgis/rest/services/transportation/MapServer/export"
+             "?bbox=%.2f,%.2f,%.2f,%.2f&bboxSR=3857&imageSR=3857&size=%d,%d&dpi=32&format=png8&transparent=true"
+             "&layers=show:%s&f=image",
+             x0, y0, x1, y1, ROAD_PX, ROAD_PX, g.layers);
+    if (!http->begin(*client, url)) return Got::Failed;
+    int code = http->GET();
+    if (code != 200) {
+      Serial.printf("ground: roads %d,%d failed (%d %s)\n", ax, ay, code, http->errorToString(code).c_str());
+      http->end();
+      return Got::Failed;
+    }
+    // Small (a few KB to ~30): straight into PSRAM, then decode.
+    int len = http->getSize();
+    size_t cap = len > 0 ? len : 64 * 1024;
+    uint8_t* buf = (uint8_t*)heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
+    size_t n = 0;
+    if (buf) {
+      NetworkClient* st = http->getStreamPtr();
+      uint32_t t0 = millis();
+      while (n < cap && (len < 0 ? http->connected() : (int)n < len) && millis() - t0 < 10000) {
+        int a = st->available();
+        if (a <= 0) {
+          delay(2);
+          continue;
+        }
+        n += st->read(buf + n, a < (int)(cap - n) ? a : cap - n);
+      }
+    }
+    http->end();
+    bool ok = buf && isPng(buf, n) && roadPng->openRAM(buf, (int)n, drawRoadLine) == PNG_SUCCESS;
+    if (ok) {
+      roadClass = g.cls;
+      ok = roadPng->getWidth() == ROAD_PX && roadPng->decode(nullptr, 0) == PNG_SUCCESS;
+      roadPng->close();
+    }
+    free(buf);
+    if (!ok) {
+      Serial.printf("ground: roads %d,%d: %u bytes, not a usable image\n", ax, ay, (unsigned)n);
+      return Got::Failed;
+    }
+  }
+  char dir[32], path[48];
+  snprintf(dir, sizeof dir, "/ground/roads/%d", ax);
+  if (!store.exists(dir)) {
+    store.mkdir("/ground");
+    store.mkdir("/ground/roads");
+    store.mkdir(dir);
+  }
+  roadPath(path, sizeof path, ax, ay);
+  const char* tmp = "/ground/part";
+  File f = store.open(tmp, "w");
+  if (!f) return Got::Failed;
+  size_t w = f.write(roadMap, ROAD_BYTES);
+  f.close();
+  if (w != ROAD_BYTES || !store.rename(tmp, path)) {
+    store.remove(tmp);
+    return Got::Failed;
+  }
+  return Got::Tile;
+}
+#endif
 
 static volatile bool centreOn;
 static volatile float centreLat, centreLon;
@@ -435,11 +757,10 @@ void groundSetCentre(bool on, float lat, float lon) {
   centreOn = on;
 }
 
-#ifdef JPEG_CACHE
+#if defined(JPEG_CACHE) && !defined(GROUND_ON_SD)
 // Once every planned tile is on flash, read them all into the PSRAM cache in one
-// go (nearest first), so drawing never has to touch flash: on the RGB panel any
-// flash access stalls the screen. One burst of glitches at boot instead of one
-// per tile as the view wanders.
+// go, so drawing never has to touch flash. (Flash reads used to tear the RGB
+// panel; the PlatformIO build fixed that, but it keeps flash traffic down anyway.)
 static void preloadTiles() {
   static uint32_t doneVer;
   if (plan.next < plan.count || doneVer == version) return;
@@ -449,21 +770,21 @@ static void preloadTiles() {
   bool all = true;
   char path[48];
   for (int i = 0; i < plan.count; i++) {
-    int tx = plan.cx + plan.order[i][0], ty = plan.cy + plan.order[i][1];
+    const PlanTile& t = plan.t[i];
     size_t n;
     xSemaphoreTake(jpegLock, portMAX_DELAY);
-    bool have = jpegGet(tx, ty, n) != nullptr;
+    bool have = jpegGet(t.z, t.x, t.y, n) != nullptr;
     xSemaphoreGive(jpegLock);
     if (have) {
       cached++;
       continue;
     }
-    tilePath(path, sizeof path, tx, ty);
+    planPath(path, sizeof path, t);
     uint8_t* data = nullptr;
     n = readFile(path, &data);
     if (!n) continue;  // not on flash (download failed or flash full): a miss is right
     xSemaphoreTake(jpegLock, portMAX_DELAY);
-    bool kept = jpegPut(tx, ty, data, n);
+    bool kept = jpegPut(t.z, t.x, t.y, data, n);
     xSemaphoreGive(jpegLock);
     if (!kept) {
       free(data);
@@ -480,7 +801,7 @@ static void preloadTiles() {
 #endif
 
 void groundDownloadStep() {
-  if (!LittleFS.totalBytes()) return;  // no filesystem
+  if (!storeMount()) return;
   Settings cfg = settingsGet();
   if (centreOn) {
     cfg.lat = centreLat;
@@ -488,50 +809,72 @@ void groundDownloadStep() {
   }
   float lat = roundf(cfg.lat * 100) / 100, lon = roundf(cfg.lon * 100) / 100;
   if (lat != plan.lat || lon != plan.lon || cfg.radiusNm != plan.radiusNm) replan(cfg);
+  // While the loader is up, fetch steadily; afterwards a few at a time between polls.
+  const int maxTiles = status.loading ? 100 : 4;
+  const uint32_t maxMs = status.loading ? 15000 : 8000;
   uint32_t start = millis();
   int fetched = 0;
   char path[48];
-  while (plan.next < plan.count && fetched < 4 && millis() - start < 8000) {
-    int tx = plan.cx + plan.order[plan.next][0], ty = plan.cy + plan.order[plan.next][1];
-    tilePath(path, sizeof path, tx, ty);
-    if (LittleFS.exists(path)) {
+  while (plan.next < plan.count && fetched < maxTiles && millis() - start < maxMs) {
+    const PlanTile& t = plan.t[plan.next];
+    planPath(path, sizeof path, t);
+    if (store.exists(path)) {
       plan.next++;
       continue;
     }
+#ifndef GROUND_ON_SD
     if (LittleFS.totalBytes() - LittleFS.usedBytes() < KEEP_FREE + 40 * 1024) {
       if (!status.full) Serial.printf("ground: flash full at %d of %d tiles\n", status.have, status.want);
       status.full = true;
       plan.next = plan.count;
       break;
     }
+#endif
     plan.next++;
-    if (!download(tx, ty)) {
-      // Move on: one bad tile mustn't hold up the rest (or keep the flash busy
-      // retrying, which on the RGB panel means a glitching screen). The whole
-      // plan is walked again in RETRY_MS for whatever is still missing.
+#ifdef GROUND_ROADS
+    Got got = t.roads ? downloadRoads(t.x, t.y) : download(t.z, t.x, t.y);
+#else
+    Got got = download(t.z, t.x, t.y);  // no road maps planned
+#endif
+    if (got == Got::Failed) {
+      // Move on: one bad tile mustn't hold up the rest. The whole plan is
+      // walked again in RETRY_MS for whatever is still missing.
       plan.failed++;
       break;
     }
+    if (got == Got::None) {
+      status.want--;  // nothing to have there
+      continue;
+    }
     fetched++;
+    plan.passGot++;
     status.have++;
     version++;
+    if (status.loading && status.have % 100 == 0)
+      Serial.printf("ground: %d of %d tiles, %.1f a second\n", status.have, status.want,
+                    plan.passGot * 1000.0f / (millis() - plan.passMs));
   }
-  if (plan.next >= plan.count && plan.failed) {
-    if (!plan.endedMs) {
-      plan.endedMs = millis() | 1;  // a pass ended with failures: wait, then retry
-    } else if (millis() - plan.endedMs > RETRY_MS) {
-      Serial.printf("ground: retrying %d missing tiles\n", plan.failed);
-      plan.next = 0;
-      plan.failed = 0;
-      plan.endedMs = 0;
+  if (plan.next >= plan.count) {
+    if (status.loading)
+      Serial.printf("ground: %d of %d tiles stored, %d new at %.1f a second\n", status.have, status.want,
+                    plan.passGot, plan.passGot * 1000.0f / (millis() - plan.passMs + 1));
+    status.loading = false;  // the first pass is done, even if some failed (retried later)
+    if (plan.failed) {
+      if (!plan.endedMs) {
+        plan.endedMs = millis() | 1;  // a pass ended with failures: wait, then retry
+      } else if (millis() - plan.endedMs > RETRY_MS) {
+        Serial.printf("ground: retrying %d missing tiles\n", plan.failed);
+        plan.next = 0;
+        plan.failed = 0;
+        plan.endedMs = 0;
+        plan.passMs = millis();
+        plan.passGot = 0;
+      }
     }
   }
-#ifdef JPEG_CACHE
+#if defined(JPEG_CACHE) && !defined(GROUND_ON_SD)
   preloadTiles();
 #endif
-  if (fetched && plan.next >= plan.count)
-    Serial.printf("ground: %d of %d tiles on flash, %u KB free\n", status.have, status.want,
-                  (unsigned)((LittleFS.totalBytes() - LittleFS.usedBytes()) / 1024));
 }
 
 #else

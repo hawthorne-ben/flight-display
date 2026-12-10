@@ -63,6 +63,13 @@
 #define GROUND_JPEG_CACHE_KB 2048 // compressed tiles kept in PSRAM, all of home preloaded
 #define ASSETS_IN_PSRAM           // logos read into PSRAM at boot
 #define SKY_STEP_MS 66            // ~15 fps: drawn straight into a second frame buffer, blended on both cores
+// Ground imagery: USGS aerial photos (public domain, US only) at z12-z14, on the SD
+// card, all three levels preloaded for the watch radius. (The Feather keeps EOX
+// Sentinel-2 at z12 on flash.)
+#define GROUND_USGS
+#define GROUND_ON_SD
+#define GROUND_MAX_ZOOM 14
+#define GROUND_ROADS  // USGS road map too, for the night lights
 
 #else
 #error "No BOARD_* selected in board.h"

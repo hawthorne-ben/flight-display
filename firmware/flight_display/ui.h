@@ -19,6 +19,10 @@ struct UiStatus {
   bool sunKnown;
   float sunElevDeg, sunAzDeg;
   int8_t cloudCover;
+  // Ground imagery download for a new home (ground.h GroundStatus): while it runs
+  // the column shows its progress instead of flights.
+  bool groundLoading;
+  int groundHave, groundWant;
 };
 
 bool uiBegin();

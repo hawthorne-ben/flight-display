@@ -69,6 +69,7 @@ static void handleState() {
   gr["have"] = g.have;
   gr["want"] = g.want;
   gr["full"] = g.full;
+  gr["loading"] = g.loading;
   doc["cloudCover"] = weatherCloudCover();
   doc["version"] = FW_VERSION;
   doc["host"] = HOSTNAME;
@@ -134,7 +135,7 @@ static void handleSettings() {
   String tz = server.arg("tz"), place = server.arg("place");
   if (!server.hasArg("lat") || !server.hasArg("lon") || lat < -90 || lat > 90 || lon < -180 || lon > 180)
     return sendError("Those coordinates don't look right.");
-  if (radius < 1 || radius > 50) return sendError("Radius must be 1 to 50 nm.");
+  if (radius < 1 || radius > MAX_RADIUS_NM) return sendError("Radius must be 1 to 13 nm.");  // MAX_RADIUS_NM
   if (tz.isEmpty() || tz.length() >= sizeof(Settings::tz)) return sendError("Choose a time zone.");
 
   Settings s = settingsGet();

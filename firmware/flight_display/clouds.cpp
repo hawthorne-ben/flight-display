@@ -223,10 +223,28 @@ struct Ring {
 static inline int wrap(int a, int m) { return ((a % m) + m) % m; }
 
 // Town lights for a land block: sparse points, dense in town, the odd farm light.
-static void lights(int bu, int bv, bool water, int townAmt, uint8_t* o) {
+// Street lights. road: the road class under the block from the road map (0 none,
+// 1 local street, 2 arterial, 3 freeway), -1 where there's no road map, -2 for the
+// made-up landscape. With a road map only roads are lit, the bigger the denser
+// and brighter; without one, a sprinkling over town.
+static void lights(int bu, int bv, bool water, int townAmt, uint8_t* o, int road = -2) {
+  static const uint8_t ROAD_PROB[4] = {0, 72, 125, 175}, ROAD_MIN[4] = {0, 70, 110, 150};
   uint32_t hs = hash(bu * 7 + 3, bv * 13 - 5);
-  int prob = water ? 0 : townAmt / 7 + ((hs >> 24) < 3);
-  o[3] = (int)(hs & 255) < prob ? 90 + ((hs >> 8) & 127) : 0;
+  const int rnd = (hs >> 8) & 127;
+  int prob, level;
+  if (water) {
+    prob = level = 0;
+  } else if (road >= 0) {
+    prob = ROAD_PROB[road];
+    level = ROAD_MIN[road] + rnd * (256 - ROAD_MIN[road]) / 256;
+  } else if (road == -1) {
+    prob = townAmt / 24;
+    level = 70 + rnd / 2;
+  } else {
+    prob = townAmt / 7 + ((hs >> 24) < 3);
+    level = 90 + rnd;
+  }
+  o[3] = (int)(hs & 255) < prob ? level : 0;
   o[4] = (hs >> 16) & 3;
   o[5] = u8(townAmt);
 }
@@ -234,11 +252,12 @@ static void lights(int bu, int bv, bool water, int townAmt, uint8_t* o) {
 // How built-up each 16x16 patch of a tile is, for the warm glow a town casts up
 // through the cloud at night. Built once per tile, then read bilinearly.
 struct GlowMap {
-  int tx = INT32_MIN, ty;
+  int z, tx = INT32_MIN, ty;
   uint32_t ver;
   uint8_t m[16][16];
 };
-static GlowMap glowMaps[6];
+static constexpr int GLOW_MAPS = 12;  // smoothing reads across tile edges: up to 4 tiles at once
+static GlowMap glowMaps[GLOW_MAPS];
 static int glowNext;
 
 static int townOf(int r, int g, int b) {
@@ -251,47 +270,68 @@ static int townOf(int r, int g, int b) {
   return bright * grey >> 8;
 }
 
-static uint8_t glowAt(const uint16_t* tile, int tx, int ty, int px, int py) {
-  GlowMap* gm = nullptr;
+// The patch map of tile (z, tx, ty), built on first use; nullptr if the tile isn't stored.
+static const GlowMap* glowMap(int z, int tx, int ty) {
   for (GlowMap& g : glowMaps)
-    if (g.tx == tx && g.ty == ty && g.ver == groundVersion()) gm = &g;
-  if (!gm) {
-    gm = &glowMaps[glowNext];
-    glowNext = (glowNext + 1) % 6;
-    gm->tx = tx;
-    gm->ty = ty;
-    gm->ver = groundVersion();
-    for (int cy = 0; cy < 16; cy++)
-      for (int cx = 0; cx < 16; cx++) {
-        int sum = 0;
-        for (int y = cy * 16 + 2; y < cy * 16 + 16; y += 4)  // 16 samples a patch is plenty
-          for (int x = cx * 16 + 2; x < cx * 16 + 16; x += 4) {
-            uint16_t c = tile[y * GROUND_TILE + x];
-            sum += townOf((c >> 11) << 3, ((c >> 5) & 63) << 2, (c & 31) << 3);
-          }
-        gm->m[cy][cx] = u8(sum / 16 * 2);  // a town is a mix of roofs and trees: scale up
-      }
-  }
-  int fx = px * 16 - 128, fy = py * 16 - 128;  // patch centres, 1/256ths of a patch
-  int cx0 = fx < 0 ? 0 : fx >> 8, cy0 = fy < 0 ? 0 : fy >> 8;
-  int cx1 = cx0 < 15 ? cx0 + 1 : 15, cy1 = cy0 < 15 ? cy0 + 1 : 15;
-  int wx = fx < 0 ? 0 : fx & 255, wy = fy < 0 ? 0 : fy & 255;
-  int top = gm->m[cy0][cx0] * (256 - wx) + gm->m[cy0][cx1] * wx;
-  int bot = gm->m[cy1][cx0] * (256 - wx) + gm->m[cy1][cx1] * wx;
+    if (g.z == z && g.tx == tx && g.ty == ty && g.ver == groundVersion()) return &g;
+  const uint16_t* tile = groundTile(z, tx, ty);
+  if (!tile) return nullptr;
+  GlowMap* gm = &glowMaps[glowNext];
+  glowNext = (glowNext + 1) % GLOW_MAPS;
+  gm->z = z;
+  gm->tx = tx;
+  gm->ty = ty;
+  gm->ver = groundVersion();
+  for (int cy = 0; cy < 16; cy++)
+    for (int cx = 0; cx < 16; cx++) {
+      int sum = 0;
+      for (int y = cy * 16 + 2; y < cy * 16 + 16; y += 4)  // 16 samples a patch is plenty
+        for (int x = cx * 16 + 2; x < cx * 16 + 16; x += 4) {
+          uint16_t c = tile[y * GROUND_TILE + x];
+          int r = (c >> 11) << 3, g = ((c >> 5) & 63) << 2, b = (c & 31) << 3;
+#ifdef GROUND_USGS
+          r = r * 196 >> 8;  // as satelliteBlock: the photos are brighter than Sentinel-2
+          g = g * 196 >> 8;
+          b = b * 196 >> 8;
+#endif
+          sum += townOf(r, g, b);
+        }
+      gm->m[cy][cx] = u8(sum / 16 * 2);  // a town is a mix of roofs and trees: scale up
+    }
+  return gm;
+}
+
+// One patch by its world patch coordinates at zoom z (16 a tile); 0 if absent.
+static int patchAt(int z, int px, int py) {
+  const GlowMap* gm = glowMap(z, px >> 4, py >> 4);
+  return gm ? gm->m[py & 15][px & 15] : 0;
+}
+
+// How built-up it is around tile pixel (gx, gy) at zoom z, smoothly across tiles.
+static uint8_t glowAt(int z, int gx, int gy) {
+  const int fx = gx * 16 - 128, fy = gy * 16 - 128;  // patch centres, 1/256ths of a patch
+  const int cx = fx >> 8, cy = fy >> 8, wx = fx & 255, wy = fy & 255;
+  const int top = patchAt(z, cx, cy) * (256 - wx) + patchAt(z, cx + 1, cy) * wx;
+  const int bot = patchAt(z, cx, cy + 1) * (256 - wx) + patchAt(z, cx + 1, cy + 1) * wx;
   return (uint8_t)((top * (256 - wy) + bot * wy) >> 16);
 }
 
 // Ground scale: screen px per layer px (ground.h). Above 1 the ground is
 // magnified (low altitude), below 1 it's a wider view (high altitude).
 static float groundScale = 1;
+// The tile zoom drawn at that scale (ground.h groundLevelFor), and the scale
+// relative to that level's own pixels: 1 is one tile pixel per 2x2 block.
+static int groundZ = GROUND_ZOOM;
+static float levelScale = 1;
 
 // Bilinear sample of the imagery at fractional tile-pixel coordinates.
 static bool sample(float fx, float fy, int& r, int& g, int& b) {
   int x0 = (int)floorf(fx), y0 = (int)floorf(fy);
   int wx = (int)((fx - x0) * 256), wy = (int)((fy - y0) * 256);
   uint16_t c[4];
-  if (!groundPixel(x0, y0, c[0]) || !groundPixel(x0 + 1, y0, c[1]) || !groundPixel(x0, y0 + 1, c[2]) ||
-      !groundPixel(x0 + 1, y0 + 1, c[3]))
+  const int z = groundZ;
+  if (!groundPixel(z, x0, y0, c[0]) || !groundPixel(z, x0 + 1, y0, c[1]) || !groundPixel(z, x0, y0 + 1, c[2]) ||
+      !groundPixel(z, x0 + 1, y0 + 1, c[3]))
     return false;
   const int w[4] = {(256 - wx) * (256 - wy), wx * (256 - wy), (256 - wx) * wy, wx * wy};
   int rr = 0, gg = 0, bb = 0;
@@ -306,15 +346,57 @@ static bool sample(float fx, float fy, int& r, int& g, int& b) {
   return true;
 }
 
+// Open water at night, from tile pixel (fx, fy) at the drawn level and its
+// neighbours: all alike (smooth), which in the photos tells a grey-green bay
+// from a park of the same colour.
+static bool stillAt(float fx, float fy) {
+  auto lum = [](int x, int y) -> int {
+    uint16_t c;
+    if (!groundPixel(groundZ, x, y, c)) return -1;
+    int L = (((c >> 11) << 3) * 77 + (((c >> 5) & 63) << 2) * 150 + ((c & 31) << 3) * 29) >> 8;
+#ifdef GROUND_USGS
+    L = L * 196 >> 8;  // as satelliteBlock
+#endif
+    return L;
+  };
+  const int x = (int)(fx + 0.5f), y = (int)(fy + 0.5f);
+  const int d = 1 + (groundZ - GROUND_ZOOM);
+  int lo = 999, hi = -1;
+  static const int8_t N[9][2] = {{0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, -1}, {1, -1}, {-1, 1}};
+  for (const auto& n : N) {
+    const int l = lum(x + n[0] * d, y + n[1] * d);
+    if (l < 0) return false;
+    lo = l < lo ? l : lo;
+    hi = l > hi ? l : hi;
+  }
+  return hi - lo < 12;
+}
+
+// The biggest road under a block, from the road map (ground.h): sampled across
+// the block's footprint so 1 px streets aren't missed zoomed out. -1: no road map.
+static int roadUnder(float fx, float fy) {
+  const int k = 1 << (ROAD_ZOOM - groundZ);  // road px per tile px at the drawn level
+  const float span = k / levelScale;        // road px across one block
+  const float cx = (fx + 0.5f) * k, cy = (fy + 0.5f) * k;
+  int best = -1;
+  for (int j = -1; j <= 1; j++)
+    for (int i = -1; i <= 1; i++) {
+      const int c = groundRoadAt((int)floorf(cx + i * span / 3), (int)floorf(cy + j * span / 3));
+      if (c < 0) return -1;  // an area edge without its map: don't light half a block
+      best = c > best ? c : best;
+    }
+  return best;
+}
+
 // One block of satellite ground, graded: a Seattle winter under cloud (less
 // saturated, cooler, hazier), warmer and clearer when the sun is out. Water is
 // the dark, bluish part; town is bright and grey, and gets the lights at night.
 static bool satelliteBlock(int bu, int bv, uint8_t* o) {
-  // Block centre in tile pixels; four taps around it, spread to cover the block
-  // when zoomed out (no shimmer).
-  const float inv = 1 / (2 * groundScale);
+  // Block centre in tile pixels at the drawn level; four taps around it, spread
+  // to cover the block when zoomed out (no shimmer).
+  const float inv = 1 / (2 * levelScale);
   const float fx = (2 * bu + 1) * inv - 0.5f, fy = (2 * bv + 1) * inv - 0.5f;
-  const float rad = groundScale > 1 ? 0.5f : 0.4f * fmaxf(1.0f, 2 * inv);
+  const float rad = levelScale > 1 ? 0.5f : 0.4f * fmaxf(1.0f, 2 * inv);
   int r = 0, g = 0, b = 0;
   if (!sample(fx - rad, fy - rad, r, g, b) || !sample(fx + rad, fy - rad, r, g, b) ||
       !sample(fx - rad, fy + rad, r, g, b) || !sample(fx + rad, fy + rad, r, g, b))
@@ -324,10 +406,10 @@ static bool satelliteBlock(int bu, int bv, uint8_t* o) {
   b >>= 2;
   // Magnified (low altitude): one bilinear tap at the centre, sharpened against
   // the four around it (unsharp mask), so stretched imagery reads crisp, not smeared.
-  if (groundScale > 1) {
+  if (levelScale > 1) {
     int cr = 0, cg = 0, cb = 0;
     if (sample(fx, fy, cr, cg, cb)) {
-      const int k = (int)(160 * fminf(1.0f, groundScale - 1));  // /256: up to ~0.6
+      const int k = (int)(160 * fminf(1.0f, levelScale - 1));  // /256: up to ~0.6
       r = cr + (cr - r) * k / 256;
       g = cg + (cg - g) * k / 256;
       b = cb + (cb - b) * k / 256;
@@ -336,28 +418,69 @@ static bool satelliteBlock(int bu, int bv, uint8_t* o) {
       b = b < 0 ? 0 : b > 255 ? 255 : b;
     }
   }
+#ifdef GROUND_USGS
+  // USGS aerial photos are about twice as bright as Sentinel-2 and blue with haze
+  // (blue level with green, where Sentinel-2's sits well below). Bring them to
+  // the range the grade below was tuned on; water stays dark and blue.
+  r = r * 196 >> 8;
+  g = g * 196 >> 8;
+  b = b * 196 >> 8;
+#endif
   int L = (r * 77 + g * 150 + b * 29) >> 8;
+#ifdef GROUND_USGS
+  bool water = L < 34 && b >= g + 5;  // dark trees and shadows are green-blue too: blue must lead
+#else
   bool water = L < 34 && b >= r;
-  int townAmt = townOf(r, g, b);  // roofs and roads: bright and unsaturated
+#endif
+  // At night, find the streets and the water the colour test missed (grey-green
+  // bays): smooth, dull and not bright.
+  int road = -1;
+  if (P.lightsOn) {
+    const int mx = r > g ? (r > b ? r : b) : (g > b ? g : b), mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+    if (!water && L < 105 && mx - mn < 24 && stillAt(fx, fy)) water = true;
+    if (!water) road = roadUnder(fx, fy);
+  }
+  int townAmt = water ? 0 : townOf(r, g, b);  // roofs and roads: bright and unsaturated
   // Day grade, from winter (desaturated, cool) to sunshine (fuller, warm).
   const int sn = P.sunny256;
   const int kr = 65 + 33 * sn / 256, kg = 58 + 34 * sn / 256, kb = 70 + 16 * sn / 256;
   Rgb day{L + (r - L) * kr / 100 + 8 * sn / 256, L + (g - L) * kg / 100 + 4 * sn / 256,
           L + (b - L) * kb / 100 + 6 - 6 * sn / 256};
+#ifdef GROUND_USGS
+  // Photos: cooler and brighter than the Sentinel-2 grade, and water a lit
+  // blue-grey rather than near black.
+  day = {day.r - 2 * sn / 256, day.g - 1 * sn / 256, day.b + 4};
+  if (!water) {  // greener: a little everywhere, more where it's already green (trees, grass)
+    int veg = g - (r + b) / 2;
+    veg = veg < 0 ? 0 : veg;
+    day = {day.r - veg / 10, day.g + 1 + veg * 2 / 5, day.b - veg / 10};
+  }
+  day = scale(day, 300 + 24 * sn / 256);
+  if (water) day = mix(day, Rgb{70, 96, 116}, 120);
+#else
   day = scale(day, 300 + 24 * sn / 256);  // the tiles are dark
-  // Night: water black, land a faint cool grey.
-  Rgb night = water ? Rgb{4, 6, 11} : Rgb{8 + L / 24, 9 + L / 24, 13 + L / 20};
+#endif
+  // Night: the same ground, as if by moonlight: dark, mostly grey, a little
+  // blue, so shorelines, parks and the street grid still read under the lights.
+  // Water goes darker still.
+  const int nk = water ? 22 : 48;  // %
+  Rgb night{((2 * L + r) / 3) * nk / 100 + 2, ((2 * L + g) / 3) * nk / 100 + 3,
+            ((2 * L + b) / 3) * (nk + 6) / 100 + 6};
   Rgb col = mix(night, day, P.day256);
   int haze = P.hazeAmt + 24 - 34 * sn / 256;
   col = mix(col, P.haze, haze < 16 ? 16 : haze);
+  // How built-up the area is, smoothed (the tile's patch map): towns glow up
+  // through cloud at night, and on a clear night as a sodium haze on the ground.
+  const int glow = glowAt(groundZ, (int)fx, (int)fy);
+  if (P.lightsOn && !water) {
+    const int k = glow * P.lightsOn >> 8;
+    col = {col.r + (P.glow.r * k >> 9), col.g + (P.glow.g * k >> 9), col.b + (P.glow.b * k >> 9)};
+  }
   o[0] = u8(col.r);
   o[1] = u8(col.g);
   o[2] = u8(col.b);
-  lights(bu, bv, water, townAmt, o);
-  // Town glow through cloud at night: smooth, from the tile's patch map.
-  int gx = (int)fx, gy = (int)fy;
-  const uint16_t* tile = groundTile(gx >> 8, gy >> 8);
-  o[5] = tile ? glowAt(tile, gx >> 8, gy >> 8, gx & 255, gy & 255) : 0;
+  lights(bu, bv, water, townAmt, o, road);
+  o[5] = u8(glow);
   return true;
 }
 
@@ -490,6 +613,8 @@ void cloudsDraw(uint16_t* fb, int16_t fbW, int16_t x0, int16_t y0, int16_t w, in
   if (curGroundVer != groundVersion() || pendingScale != groundScale) {  // tiles arrived, or new zoom
     curGroundVer = groundVersion();
     groundScale = pendingScale;
+    groundZ = groundLevelFor(groundScale);
+    levelScale = groundScale / (1 << (groundZ - GROUND_ZOOM));
     ground.invalidate();
   }
 

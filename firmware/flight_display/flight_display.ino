@@ -14,6 +14,7 @@
 #include "config.h"
 #include "display.h"
 #include "flights.h"
+#include "ground.h"
 #include "logos.h"
 #include "net.h"
 #include "night.h"
@@ -98,6 +99,10 @@ static UiStatus readStatus() {
   st.sunKnown = st.timeValid;
   if (st.sunKnown) sunPosition(t, cfg.lat, cfg.lon, st.sunElevDeg, st.sunAzDeg);
   st.cloudCover = weatherCloudCover();
+  GroundStatus g = groundStatus();
+  st.groundLoading = g.loading;
+  st.groundHave = g.have;
+  st.groundWant = g.want;
   simApplyStatus(st);  // serial debug: another time, sun or weather
   return st;
 }
@@ -209,6 +214,15 @@ void loop() {
     redraw = true;
   }
   UiStatus st = readStatus();
+  // Downloading the ground: the panel redraws now and then so it fills in, and
+  // the flights come back when it's done.
+  static bool wasLoading;
+  static uint32_t groundFullMs;
+  if (st.groundLoading != wasLoading || (st.groundLoading && now - groundFullMs > 4000)) {
+    wasLoading = st.groundLoading;
+    groundFullMs = now;
+    redraw = true;
+  }
   int minute = st.timeValid ? st.now.tm_hour * 60 + st.now.tm_min : -1;
   bool isNotable = haveSnap && snap.count && snap.flights[0].notable != Notable::None;
   bool settingsChanged = settingsVersion() != lastSettingsVersion;
@@ -247,7 +261,7 @@ void loop() {
     if (redraw) uiRenderSetup(n, st);
   } else if (redraw || (!look.quiet && (int32_t)(now - nextFrameMs) >= 0)) {
     static Snapshot simSnap;  // large: static, not on the loop stack
-    const Snapshot* shown = simApplySnapshot(haveSnap ? &snap : nullptr, simSnap);
+    const Snapshot* shown = st.groundLoading ? nullptr : simApplySnapshot(haveSnap ? &snap : nullptr, simSnap);
     // Ground and clouds step every SKY_STEP_MS: once a second on the SPI screen
     // (smoother-looking than ~7 fps of 1-2 px moves, and far cheaper), ~15 fps
     // on the RGB panel. The loading animation runs at UI_FPS.
