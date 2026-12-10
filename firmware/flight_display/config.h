@@ -13,7 +13,10 @@
 
 // Wi-Fi recovery
 #define UI_FPS 10                // loading animation; frames are ~panel-only pushes
+#include "board.h"  // may set SKY_STEP_MS
+#ifndef SKY_STEP_MS                // boards that draw faster set their own in board.h
 #define SKY_STEP_MS 1000         // ground and clouds move this often once there's data
+#endif
 // Station retries: one loop of our own (the library's auto-reconnect is off, it
 // fought ours), waiting this long after a failed attempt, doubling up to the max.
 // Routers often refuse the first try or two (AUTH_FAIL / ASSOC_FAIL at full signal).

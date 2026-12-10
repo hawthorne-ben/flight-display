@@ -8,6 +8,7 @@
 #include "airlines.h"
 #include "clouds.h"
 #include "board.h"
+#include "prof.h"
 #include "config.h"
 #include "display.h"
 #include "geo.h"
@@ -44,7 +45,40 @@
 #error "no font set for this UI_SCALE"
 #endif
 
-static GFXcanvas16* c;
+// The canvas draws into whatever buffer it's pointed at: its own, or (on
+// double-buffered panels) the display's hidden frame buffer, frame by frame.
+class Canvas : public GFXcanvas16 {
+ public:
+  using GFXcanvas16::GFXcanvas16;
+  void setBuffer(uint16_t* b) { buffer = b; }
+};
+static Canvas* c;
+
+static float warmth;  // night tint for this frame, 0..1 in 1/32 steps (sprites are cached per step)
+
+// Point the canvas at the buffer to draw this frame into, where the display
+// offers one. The frame must repaint all of x,y,w,h and push exactly that.
+static void beginFrame(const UiStatus& st, int16_t x, int16_t y, int16_t w, int16_t h) {
+  warmth = roundf(st.warmth * 32) / 32;
+  if (uint16_t* b = displayDrawBuffer(x, y, w, h)) c->setBuffer(b);
+}
+
+#if defined(PROFILE) && defined(ARDUINO_ARCH_ESP32)
+uint32_t profUs[PROF_N], profCount[PROF_N];
+void profPrint(uint32_t) {
+  static const char* names[PROF_N] = {"place", "cloudstep", "groundblk", "cloudblk",
+                                      "composite", "aircraft", "push", "half-main", "half-helper"};
+  char line[200];
+  int n = snprintf(line, sizeof line, "prof ms/call:");
+  for (int i = 0; i < PROF_N; i++) {
+    if (profCount[i])
+      n += snprintf(line + n, sizeof line - n, " %s %.1f (x%u)", names[i], profUs[i] / 1000.0f / profCount[i],
+                    (unsigned)profCount[i]);
+    profUs[i] = profCount[i] = 0;
+  }
+  Serial.println(line);
+}
+#endif
 
 static constexpr uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) {
   return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
@@ -283,6 +317,37 @@ static uint32_t lightKey() {
          (uint32_t)lroundf(day * 8);
 }
 
+// ---------------------------------------------------------------- night tint
+
+// Warm shift for night: green eased down slightly, blue more, like a 2700K lamp. Applied to each
+// region right before it's pushed (every pushed region is freshly drawn).
+static uint8_t tintG[64], tintB[32];
+static float tintFor = -1;
+
+// The sky panel is tinted as it's drawn (cloudsDraw, the plane sprites); text
+// and the rest get tintRect before the push.
+static bool tintReady() {
+  if (warmth <= 0.01f) return false;
+  if (warmth != tintFor) {
+    tintFor = warmth;
+    for (int i = 0; i < 64; i++) tintG[i] = (uint8_t)lroundf(i * (1 - 0.08f * warmth));
+    for (int i = 0; i < 32; i++) tintB[i] = (uint8_t)lroundf(i * (1 - 0.28f * warmth));
+  }
+  return true;
+}
+static uint16_t tint565(uint16_t v) {
+  return tintReady() ? (v & 0xF800) | (tintG[(v >> 5) & 63] << 5) | tintB[v & 31] : v;
+}
+static void tintPixels(uint16_t* p, int n) {
+  if (!tintReady()) return;
+  for (int i = 0; i < n; i++) p[i] = (p[i] & 0xF800) | (tintG[(p[i] >> 5) & 63] << 5) | tintB[p[i] & 31];
+}
+static void tintRect(int16_t x, int16_t y, int16_t w, int16_t h) {
+  if (!tintReady()) return;
+  uint16_t* fb = c->getBuffer();
+  for (int16_t r = y; r < y + h; r++) tintPixels(fb + r * SCREEN_W + x, w);
+}
+
 // A soft dark glow a few px wide behind the plane, so its outline separates
 // from bright cloud and roofs without a drawn line. Built once per sprite
 // render (not per frame) from the solid part only, so the soft cloud-top
@@ -339,24 +404,38 @@ struct Sprite {
   int16_t size;
   uint16_t* px;
   uint8_t* alpha;
+  int16_t* spans;  // per row: first and last+1 covered column
   uint32_t key;  // what's in it; 0 = nothing
   bool alloc(int16_t n) {
     size = n;
     px = (uint16_t*)malloc(n * n * sizeof(uint16_t));  // large: lands in PSRAM
     alpha = (uint8_t*)malloc(n * n);
-    return px && alpha;
+    spans = (int16_t*)malloc(2 * n * sizeof(int16_t));
+    return px && alpha && spans;
   }
   // Re-render if `k` differs from what's there.
   void render(uint32_t k, float sz, float track, const PlaneType& type, const PlaneStyle& style) {
+    k ^= (uint32_t)lroundf(warmth * 32) * 0x9E3779B1u;  // tinted for the night, like everything else
     if (k == key || !px) return;
     key = k;
     memset(px, 0, size * size * sizeof(uint16_t));
     memset(alpha, 0, size * size);
     drawPlane(px, size, size, size / 2.0f, size / 2.0f, sz, track, type, style, alpha);
     glowSprite(px, alpha, size);
+    tintPixels(px, size * size);  // premultiplied colour scales the same way
+    for (int r = 0; r < size; r++) {
+      const uint8_t* row = alpha + r * size;
+      int a = 0, b = size;
+      while (a < size && !row[a]) a++;
+      while (b > a && !row[b - 1]) b--;
+      spans[2 * r] = a;
+      spans[2 * r + 1] = b;
+    }
   }
   void paste(int16_t cx, int16_t cy) {
-    if (px) spriteComposite(c->getBuffer(), SCREEN_W, PANEL_W, SCREEN_H, cx - size / 2, cy - size / 2, px, alpha, size, size);
+    if (px)
+      spriteComposite(c->getBuffer(), SCREEN_W, PANEL_W, SCREEN_H, cx - size / 2, cy - size / 2, px, alpha, size, size,
+                      spans);
   }
 };
 static Sprite heroSprite, shadowSprite;
@@ -474,16 +553,20 @@ static void placeGround(const Snapshot* s, const UiStatus& st) {
     curX = nx;
     curY = ny;
   }
-  cloudsSetGround(curX, curY, zoom);  // frames come once a second (SKY_STEP_MS)
+  cloudsSetGround(curX, curY, zoom);  // a frame every SKY_STEP_MS
 }
 
 // Panel background: the ground under the plane, the cloud deck drifting
 // `driftDeg` at `pxPerSec` (closer than the ground, so faster across it).
 static void drawPanel(const Snapshot* s, const UiStatus& st, float driftDeg, float pxPerSec) {
+  PROF_BEGIN(PROF_PLACE);
   placeGround(s, st);
+  PROF_END(PROF_PLACE);
   pxPerSec = groundPxPerSec > 0 ? fmaxf(3 * UI_K, groundPxPerSec * 1.6f) : pxPerSec * UI_K;
+  PROF_BEGIN(PROF_CLOUDSTEP);
   cloudsStep(st.nowMs, driftDeg, pxPerSec);
-  cloudsDraw(c->getBuffer(), SCREEN_W, 0, 0, PANEL_W, SCREEN_H, sky);
+  PROF_END(PROF_CLOUDSTEP);
+  cloudsDraw(c->getBuffer(), SCREEN_W, 0, 0, PANEL_W, SCREEN_H, sky, warmth);
 }
 
 // Logo tile from flash; if there isn't one, a brand-colour tile with the IATA code.
@@ -550,7 +633,7 @@ static void drawAircraft(const Flight& f, const Brand& b) {
       }
       if (shadowSprite.key == skey)
         shadowComposite(c->getBuffer(), SCREEN_W, PANEL_W, SCREEN_H, sx, sy, shadowSprite.alpha, shadowSprite.size,
-                        shadowSprite.size, rgb(12, 16, 26), gs.opacity);
+                        shadowSprite.size, tint565(rgb(12, 16, 26)), gs.opacity);
     }
   }
   heroSprite.render(key, fminf(PLANE_MAX_PX, PLANE_PX * planeSizeFrac(type)), f.trackDeg, type, style);
@@ -742,41 +825,20 @@ static void drawBadge(const Flight& f, const Brand& b) {
 }
 
 // Soft accent glow around the screen edge: the one time it asks to be looked at.
-static void drawGlow(uint16_t color) {
+// Only x < clipW is drawn: frames that repaint just the panel mustn't blend it
+// again onto the column, which isn't repainted.
+static void drawGlow(uint16_t color, int16_t clipW) {
   uint16_t* fb = c->getBuffer();
   static const uint8_t alpha[] = {200, 110, 50, 18};
   for (int i = 0; i < 4; i++) {
-    for (int16_t x = i; x < SCREEN_W - i; x++) {
+    for (int16_t x = i; x < SCREEN_W - i && x < clipW; x++) {
       fb[i * SCREEN_W + x] = blend565(fb[i * SCREEN_W + x], color, alpha[i]);
       fb[(SCREEN_H - 1 - i) * SCREEN_W + x] = blend565(fb[(SCREEN_H - 1 - i) * SCREEN_W + x], color, alpha[i]);
     }
     for (int16_t y = i + 1; y < SCREEN_H - 1 - i; y++) {
       fb[y * SCREEN_W + i] = blend565(fb[y * SCREEN_W + i], color, alpha[i]);
-      fb[y * SCREEN_W + SCREEN_W - 1 - i] = blend565(fb[y * SCREEN_W + SCREEN_W - 1 - i], color, alpha[i]);
-    }
-  }
-}
-
-// ---------------------------------------------------------------- night tint
-
-// Warm shift for night: green eased down slightly, blue more, like a 2700K lamp. Applied to each
-// region right before it's pushed (every pushed region is freshly drawn).
-static uint8_t tintG[64], tintB[32];
-static float tintFor = -1;
-
-static void tintRect(int16_t x, int16_t y, int16_t w, int16_t h, float warmth) {
-  if (warmth <= 0.01f) return;
-  if (warmth != tintFor) {
-    tintFor = warmth;
-    for (int i = 0; i < 64; i++) tintG[i] = (uint8_t)lroundf(i * (1 - 0.08f * warmth));
-    for (int i = 0; i < 32; i++) tintB[i] = (uint8_t)lroundf(i * (1 - 0.28f * warmth));
-  }
-  uint16_t* fb = c->getBuffer();
-  for (int16_t r = y; r < y + h; r++) {
-    uint16_t* p = fb + r * SCREEN_W + x;
-    for (int16_t i = 0; i < w; i++) {
-      uint16_t v = p[i];
-      p[i] = (v & 0xF800) | (tintG[(v >> 5) & 63] << 5) | tintB[v & 31];
+      if (SCREEN_W - 1 - i < clipW)
+        fb[y * SCREEN_W + SCREEN_W - 1 - i] = blend565(fb[y * SCREEN_W + SCREEN_W - 1 - i], color, alpha[i]);
     }
   }
 }
@@ -876,7 +938,11 @@ static void drawMessage(const char* title, const char* detail) {
 // ---------------------------------------------------------------- public
 
 bool uiBegin() {
-  c = new GFXcanvas16(SCREEN_W, SCREEN_H);  // 300-750 KB, lands in PSRAM
+  // Draw straight into the display's frame buffers where it has them; otherwise
+  // a canvas of our own (300-750 KB, lands in PSRAM).
+  uint16_t* direct = displayDrawBuffer(0, 0, SCREEN_W, SCREEN_H);
+  c = new Canvas(SCREEN_W, SCREEN_H, !direct);
+  if (direct) c->setBuffer(direct);
   if (!c->getBuffer()) {
     Serial.println("ui: canvas allocation failed (is PSRAM enabled?)");
     return false;
@@ -897,7 +963,9 @@ static void renderPanel(const Snapshot* s, const UiStatus& st) {
     const Flight& f = s->flights[0];
     // The deck streams past opposite the track, faster for faster aircraft.
     drawPanel(s, st, f.trackDeg + 180, 4 + f.speedKt / 30);
+    PROF_BEGIN(PROF_AIRCRAFT);
     drawAircraft(f, brandFor(f));
+    PROF_END(PROF_AIRCRAFT);
   }
 }
 
@@ -942,32 +1010,31 @@ static void renderColumn(const Snapshot* s, const UiStatus& st) {
 
 void uiRender(const Snapshot* s, const UiStatus& st, bool full) {
   if (!c || !c->getBuffer()) return;
+  // What this frame repaints: everything, the sky panel (clouds, plane), or
+  // while loading just the dots and pips.
+  int16_t x = 0, y = 0, w = SCREEN_W, h = SCREEN_H;
+  if (!full && s) w = PANEL_W;
+  else if (!full) x = COL_X, y = LOADER_Y, w = COL_W, h = LOADER_H;
+  beginFrame(st, x, y, w, h);
   setSky(st);
   if (full) renderColumn(s, st);
   // Loading: the panel is still (home, the weather, the 747), so only full
   // frames draw it; the animation frames just tick the status dots.
-  if (s || full) renderPanel(s, st);
+  if (s || full) renderPanel(s, st);  // tinted as it's drawn
   if (!s) {
     char joining[48];
     snprintf(joining, sizeof joining, "Joining %s", settingsGet().ssid);
     drawLoaderText(st, st.wifi ? "Looking up" : "Connecting", st.wifi ? "Checking the sky" : joining);
   }
+  if (full) tintRect(PANEL_W, 0, SCREEN_W - PANEL_W, SCREEN_H);  // the column
+  else if (!s) tintRect(x, y, w, h);
 
   if (s && s->count && s->flights[0].notable != Notable::None)
-    drawGlow(notableColor(s->flights[0], brandFor(s->flights[0])));
+    drawGlow(tint565(notableColor(s->flights[0], brandFor(s->flights[0]))), x + w);
 
-  if (full) {
-    tintRect(0, 0, SCREEN_W, SCREEN_H, st.warmth);
-    displayPush(c->getBuffer());
-  } else {
-    if (s) {
-      tintRect(0, 0, PANEL_W, SCREEN_H, st.warmth);
-      displayPushRect(c->getBuffer(), 0, 0, PANEL_W, SCREEN_H);  // clouds, plane
-    } else {
-      tintRect(COL_X, LOADER_Y, COL_W, LOADER_H, st.warmth);
-      displayPushRect(c->getBuffer(), COL_X, LOADER_Y, COL_W, LOADER_H);  // dots and pips
-    }
-  }
+  PROF_BEGIN(PROF_PUSH);
+  displayPushRect(c->getBuffer(), x, y, w, h);
+  PROF_END(PROF_PUSH);
 }
 
 // ---------------------------------------------------------------- setup screen
@@ -1030,6 +1097,7 @@ static void wifiQrText(const char* ssid, const char* pass, char* out, size_t n) 
 
 void uiRenderSetup(const NetInfo& n, const UiStatus& st) {
   if (!c || !c->getBuffer()) return;
+  beginFrame(st, 0, 0, SCREEN_W, SCREEN_H);
   c->fillScreen(BG);
 
   drawCornerClock(st);
@@ -1068,6 +1136,7 @@ void uiRenderSetup(const NetInfo& n, const UiStatus& st) {
 
 void uiRenderSettingsLink(const NetInfo& n, const UiStatus& st) {
   if (!c || !c->getBuffer()) return;
+  beginFrame(st, 0, 0, SCREEN_W, SCREEN_H);
   c->fillScreen(BG);
   drawCornerClock(st);
   constexpr int16_t tile = U(236), tileX = SX + MARGIN, tileY = U(42);
@@ -1088,12 +1157,13 @@ void uiRenderSettingsLink(const NetInfo& n, const UiStatus& st) {
     drawFitted(x, U(260), &Mono16, TEXT, HOSTNAME ".local", w);
   }
   drawFitted(SX + MARGIN, U(306), &SerifReg18, MUTED, "Press the button to go back.", U(480) - 2 * MARGIN);
-  tintRect(0, 0, SCREEN_W, SCREEN_H, st.warmth);
+  tintRect(0, 0, SCREEN_W, SCREEN_H);
   displayPush(c->getBuffer());
 }
 
 void uiRenderHold(uint32_t heldMs, const UiStatus& st) {
   if (!c || !c->getBuffer()) return;
+  beginFrame(st, 0, 0, SCREEN_W, SCREEN_H);
   c->fillScreen(BG);
   // What letting go does now, as the headline.
   bool resetting = heldMs >= HOLD_SETUP_MS + 2000;
@@ -1122,6 +1192,6 @@ void uiRenderHold(uint32_t heldMs, const UiStatus& st) {
     c->fillCircle(mx, y, U(5), heldMs >= mark ? ACCENT : DIVIDER);
   }
   c->fillCircle(x1, y, U(5), resetting ? BAD : DIVIDER);
-  tintRect(0, 0, SCREEN_W, SCREEN_H, st.warmth);
+  tintRect(0, 0, SCREEN_W, SCREEN_H);
   displayPush(c->getBuffer());
 }

@@ -63,8 +63,11 @@ void shadowComposite(uint16_t* dst, int16_t dstW, int16_t clipW, int16_t clipH, 
                      const uint8_t* alpha, int16_t w, int16_t h, uint16_t tint, uint8_t opacity);
 
 // Paste a sprite from drawPlane(..., alpha) at x,y into dst (stride dstW), clipped to clipW x clipH.
+// `spans`, if given, holds each row's first and last+1 covered column (2 per row), so the
+// empty parts of the square are skipped.
 void spriteComposite(uint16_t* dst, int16_t dstW, int16_t clipW, int16_t clipH, int16_t x, int16_t y,
-                     const uint16_t* spr, const uint8_t* alpha, int16_t w, int16_t h);
+                     const uint16_t* spr, const uint8_t* alpha, int16_t w, int16_t h,
+                     const int16_t* spans = nullptr);
 
 // Alpha-blend one RGB565 pixel; a is 0-255.
 static inline uint16_t blend565(uint16_t dst, uint16_t src, uint8_t a) {

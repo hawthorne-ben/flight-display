@@ -23,7 +23,12 @@ FakeSerial Serial;
 static const char* outName;
 bool displayBegin() { return true; }
 void displaySetBrightness(uint8_t) {}
-void displayPushRect(const uint16_t*, int16_t, int16_t, int16_t, int16_t) {}
+uint16_t* displayDrawBuffer(int16_t, int16_t, int16_t, int16_t) { return nullptr; }
+void displayPush(uint16_t* px);
+// The UI pushes every frame as a rectangle; a whole-screen one is a sample.
+void displayPushRect(const uint16_t* px, int16_t x, int16_t y, int16_t w, int16_t h) {
+  if (x == 0 && y == 0 && w == SCREEN_W && h == SCREEN_H) displayPush((uint16_t*)px);
+}
 void displayPush(uint16_t* px) {
   FILE* f = fopen(outName, "wb");
   fprintf(f, "P6 %d %d 255\n", SCREEN_W, SCREEN_H);

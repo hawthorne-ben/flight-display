@@ -2,6 +2,13 @@
 
 #include "board.h"
 #include "ground.h"
+#include "prof.h"
+
+#ifdef ARDUINO_ARCH_ESP32
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#include <freertos/task.h>
+#endif
 
 #include <limits.h>
 #include <math.h>
@@ -409,19 +416,22 @@ static void ensure(Ring& r, int bu0, int bu1, int bv0, int bv1, void (*fn)(int, 
   if (r.lastBu == INT32_MIN || abs(bu0 - r.lastBu) > 6 || abs(bv0 - r.lastBv) > 6) r.invalidate();
   r.lastBu = bu0;
   r.lastBv = bv0;
-  static bool colDirty[512];
+  // Only rows and columns that scrolled in need work: at 15 fps that's a strip
+  // or two, so don't visit the rest.
+  static int dirtyCols[512];
+  int nDirty = 0;
   for (int bu = bu0; bu <= bu1; bu++) {
     int i = wrap(bu, r.bw);
-    colDirty[i] = r.colTag[i] != bu;
+    if (r.colTag[i] != bu) dirtyCols[nDirty++] = bu;
     r.colTag[i] = bu;
   }
   for (int bv = bv0; bv <= bv1; bv++) {
     int j = wrap(bv, r.bh);
-    bool rowDirty = r.rowTag[j] != bv;
-    r.rowTag[j] = bv;
-    for (int bu = bu0; bu <= bu1; bu++) {
-      int i = wrap(bu, r.bw);
-      if (rowDirty || colDirty[i]) fn(bu, bv, r.at(i, j));
+    if (r.rowTag[j] != bv) {
+      r.rowTag[j] = bv;
+      for (int bu = bu0; bu <= bu1; bu++) fn(bu, bv, r.at(wrap(bu, r.bw), j));
+    } else {
+      for (int k = 0; k < nDirty; k++) fn(dirtyCols[k], bv, r.at(wrap(dirtyCols[k], r.bw), j));
     }
   }
 }
@@ -433,7 +443,34 @@ static uint32_t curKey = 0xFFFFFFFF, curGroundVer;
 // Ordered dither per 2x2 position, in quarter steps of an RGB565 level.
 static const uint8_t DITHER[4] = {0, 2, 3, 1};
 
-void cloudsDraw(uint16_t* fb, int16_t fbW, int16_t x0, int16_t y0, int16_t w, int16_t h, const SkyLook& look) {
+// One frame's blend, shared by the two halves (one per core).
+static struct {
+  uint16_t* fb;
+  int fbW, x0, y0, w, h, gox, goy, cox, coy;
+  int tintG, tintB;  // /256
+} F;
+static int gSlot[512], cSlot[512], sSlot[512];
+
+static void compositeRows(int ya, int yb);
+
+#ifdef ARDUINO_ARCH_ESP32
+// The other core blends the bottom half of the panel while this one does the top.
+static TaskHandle_t helper;
+static SemaphoreHandle_t helperDone;
+static volatile int helperYa, helperYb;
+static void helperTask(void*) {
+  for (;;) {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    PROF_BEGIN(PROF_HALF_HELPER);
+    compositeRows(helperYa, helperYb);
+    PROF_END(PROF_HALF_HELPER);
+    xSemaphoreGive(helperDone);
+  }
+}
+#endif
+
+void cloudsDraw(uint16_t* fb, int16_t fbW, int16_t x0, int16_t y0, int16_t w, int16_t h, const SkyLook& look,
+                float warmth) {
   if (!ready) init();
   if (w > 512) w = 512;
   if (!allocated && !allocFailed) {
@@ -459,18 +496,50 @@ void cloudsDraw(uint16_t* fb, int16_t fbW, int16_t x0, int16_t y0, int16_t w, in
   // Layer px = screen px + origin; written as screen - gox to match the cloud layer.
   const int gox = -(int)floor(groundX), goy = -(int)floor(groundY);
   const int cox = (int)floorf(cloudX), coy = (int)floorf(cloudY);
+  PROF_BEGIN(PROF_GROUNDBLK);
   ensure(ground, (x0 - gox) >> 1, (x0 + w - 1 - gox) >> 1, (y0 - goy) >> 1, (y0 + h - 1 - goy) >> 1, groundBlock);
+  PROF_END(PROF_GROUNDBLK);
+  PROF_BEGIN(PROF_CLOUDBLK);
   ensure(cloud, ((x0 - cox) >> 1) - MARGIN, ((x0 + w - 1 - cox) >> 1) + MARGIN, ((y0 - coy) >> 1) - MARGIN,
          ((y0 + h - 1 - coy) >> 1) + MARGIN, cloudBlock);
+  PROF_END(PROF_CLOUDBLK);
+  PROF_BEGIN(PROF_COMPOSITE);
 
-  static int gSlot[512], cSlot[512], sSlot[512];
   for (int x = 0; x < w; x++) {
     gSlot[x] = wrap((x0 + x - gox) >> 1, ground.bw) * 6;
     cSlot[x] = wrap((x0 + x - cox) >> 1, cloud.bw) * 4;
     sSlot[x] = wrap(((x0 + x - cox) >> 1) + P.shadowDx, cloud.bw) * 4;
   }
 
-  for (int y = 0; y < h; y++) {
+  F = {fb, fbW, x0, y0, w, h, gox, goy, cox, coy, (int)lroundf(256 * (1 - 0.08f * warmth)),
+       (int)lroundf(256 * (1 - 0.28f * warmth))};
+#ifdef ARDUINO_ARCH_ESP32
+  if (!helper) {
+    helperDone = xSemaphoreCreateBinary();
+    // Core 0, above the flight fetch task (1) and below Wi-Fi.
+    // Stack in PSRAM: internal RAM is the scarce kind, and this task never touches flash.
+    xTaskCreatePinnedToCoreWithCaps(helperTask, "blend", 4096, nullptr, 2, &helper, 0, MALLOC_CAP_SPIRAM);
+  }
+  if (helper && helperDone) {
+    const int split = h / 2;
+    helperYa = split;
+    helperYb = h;
+    xTaskNotifyGive(helper);
+    PROF_BEGIN(PROF_HALF_MAIN);
+    compositeRows(0, split);
+    PROF_END(PROF_HALF_MAIN);
+    xSemaphoreTake(helperDone, portMAX_DELAY);
+  } else
+#endif
+    compositeRows(0, h);
+  PROF_END(PROF_COMPOSITE);
+}
+
+static void compositeRows(int ya, int yb) {
+  uint16_t* const fb = F.fb;
+  const int fbW = F.fbW, x0 = F.x0, y0 = F.y0, w = F.w, h = F.h, gox = F.gox, goy = F.goy, cox = F.cox,
+            coy = F.coy;
+  for (int y = ya; y < yb; y++) {
     const uint8_t* gRow = ground.at(0, wrap((y0 + y - goy) >> 1, ground.bh));
     const uint8_t* cRow = cloud.at(0, wrap((y0 + y - coy) >> 1, cloud.bh));
     const uint8_t* sRow = cloud.at(0, wrap(((y0 + y - coy) >> 1) + P.shadowDy, cloud.bh));
@@ -480,6 +549,7 @@ void cloudsDraw(uint16_t* fb, int16_t fbW, int16_t x0, int16_t y0, int16_t w, in
     if (y < V) fy = 1 - (1 - y / (float)V) * (1 - y / (float)V);
     else if (y > h - V) fy = 1 - (1 - (h - y) / (float)V) * (1 - (h - y) / (float)V);
     const int vk = 256 - (int)((1 - fy) * P.vignette);
+    const int kr = vk, kg = vk * F.tintG >> 8, kb = vk * F.tintB >> 8;  // vignette and night tint
     uint16_t* out = fb + (y0 + y) * fbW + x0;
     const int dy = (y & 1) << 1;
     for (int x = 0; x < w; x++) {
@@ -514,9 +584,9 @@ void cloudsDraw(uint16_t* fb, int16_t fbW, int16_t x0, int16_t y0, int16_t w, in
         }
       }
       const int d = DITHER[(x & 1) | dy];
-      r = (r * vk >> 8) + d * 2;  // 5-bit channels: a level is 8, so quarter steps of 2
-      gg = (gg * vk >> 8) + d;    // 6-bit: a level is 4
-      b = (b * vk >> 8) + d * 2;
+      r = (r * kr >> 8) + d * 2;  // 5-bit channels: a level is 8, so quarter steps of 2
+      gg = (gg * kg >> 8) + d;    // 6-bit: a level is 4
+      b = (b * kb >> 8) + d * 2;
       r = r > 255 ? 255 : r;
       gg = gg > 255 ? 255 : gg;
       b = b > 255 ? 255 : b;
@@ -524,3 +594,4 @@ void cloudsDraw(uint16_t* fb, int16_t fbW, int16_t x0, int16_t y0, int16_t w, in
     }
   }
 }
+

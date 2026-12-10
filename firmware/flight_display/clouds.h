@@ -27,4 +27,6 @@ void cloudsStep(uint32_t nowMs, float driftDeg, float pxPerSec);
 void cloudsSetGround(double originX, double originY, float scale = 1);
 
 // Draw into fb (stride fbW) over the rectangle x0,y0,w,h.
-void cloudsDraw(uint16_t* fb, int16_t fbW, int16_t x0, int16_t y0, int16_t w, int16_t h, const SkyLook& look);
+// `warmth` (0..1) is the night tint: green eased down slightly, blue more.
+void cloudsDraw(uint16_t* fb, int16_t fbW, int16_t x0, int16_t y0, int16_t w, int16_t h, const SkyLook& look,
+                float warmth);

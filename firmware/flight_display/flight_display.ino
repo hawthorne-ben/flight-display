@@ -18,6 +18,7 @@
 #include "net.h"
 #include "night.h"
 #include "portal.h"
+#include "prof.h"
 #include "seen.h"
 #include "settings.h"
 #include "sim.h"
@@ -247,8 +248,9 @@ void loop() {
   } else if (redraw || (!look.quiet && (int32_t)(now - nextFrameMs) >= 0)) {
     static Snapshot simSnap;  // large: static, not on the loop stack
     const Snapshot* shown = simApplySnapshot(haveSnap ? &snap : nullptr, simSnap);
-    // Ground and clouds step once a second (smoother-looking than ~7 fps of
-    // 1-2 px moves, and far cheaper); only the loading animation runs at UI_FPS.
+    // Ground and clouds step every SKY_STEP_MS: once a second on the SPI screen
+    // (smoother-looking than ~7 fps of 1-2 px moves, and far cheaper), ~15 fps
+    // on the RGB panel. The loading animation runs at UI_FPS.
     nextFrameMs = now + (shown ? SKY_STEP_MS : 1000 / UI_FPS);
     uint32_t t0 = millis();
     uiRender(shown, st, redraw);
@@ -258,11 +260,13 @@ void loop() {
 
   if ((int32_t)(now - nextStatusMs) >= 0) {
     nextStatusMs = now + 30000;
-    Serial.printf("status: net %d rssi %d, heap %u (min %u), psram %u, stack free %u, flights %u, frame %u ms\n",
+    Serial.printf("status: net %d rssi %d, heap %u (min %u, block %u), psram %u, stack free %u, flights %u, frame %u ms\n",
                   (int)netInfo().mode, WiFi.RSSI(), (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap(),
+                  (unsigned)ESP.getMaxAllocHeap(),
                   (unsigned)ESP.getFreePsram(),
                   (unsigned)uxTaskGetStackHighWaterMark(nullptr), haveSnap ? snap.count : 0,
                   frames ? (unsigned)(frameMsTotal / frames) : 0);
+    profPrint(frames);
     frames = frameMsTotal = 0;
   }
 

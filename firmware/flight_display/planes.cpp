@@ -527,11 +527,12 @@ static void finHalf(Shape& s, const Airframe& af, int side) {
 static uint16_t shade565(uint16_t c, uint8_t keep) { return blend565(0, c, keep); }
 
 void spriteComposite(uint16_t* dst, int16_t dstW, int16_t clipW, int16_t clipH, int16_t x, int16_t y,
-                     const uint16_t* spr, const uint8_t* alpha, int16_t w, int16_t h) {
+                     const uint16_t* spr, const uint8_t* alpha, int16_t w, int16_t h, const int16_t* spans) {
   for (int16_t r = 0; r < h; r++) {
     int16_t dy = y + r;
     if (dy < 0 || dy >= clipH) continue;
-    for (int16_t c = 0; c < w; c++) {
+    const int16_t c0 = spans ? spans[2 * r] : 0, c1 = spans ? spans[2 * r + 1] : w;
+    for (int16_t c = c0; c < c1; c++) {
       int16_t dx = x + c;
       uint8_t a = alpha[r * w + c];
       if (!a || dx < 0 || dx >= clipW) continue;

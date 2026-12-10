@@ -45,7 +45,7 @@ static constexpr int W = 800, H = 480;
 static esp_lcd_panel_handle_t panel;
 static uint16_t* fb;
 static uint32_t pclkHz = 15500000;  // the panel rejects 12 MHz (drops into its own colour test)
-static int bounceLines = 20;  // 0 = none (DMA straight from PSRAM, like the vendor demo)
+static int bounceLines = 10;  // 0 = none (DMA straight from PSRAM, like the vendor demo)
 static bool pclkNeg = true;
 static int blPin = -1;
 static int pattern = 0;

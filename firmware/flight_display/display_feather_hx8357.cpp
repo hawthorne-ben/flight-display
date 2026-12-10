@@ -37,6 +37,8 @@ void displayPushRect(const uint16_t* pixels, int16_t x, int16_t y, int16_t w, in
   tft.endWrite();
 }
 
+uint16_t* displayDrawBuffer(int16_t, int16_t, int16_t, int16_t) { return nullptr; }  // SPI: the UI keeps its own
+
 void displaySetBrightness(uint8_t level) {
   ledcWrite(PIN_TFT_LITE, level);
 }

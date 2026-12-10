@@ -100,6 +100,13 @@ ES3C43P notes:
   high-speed flash reads drop bytes. Writes at 460800 are reliable.
 - The bring-up sketch builds with `PLATFORMIO_SRC_DIR=bringup_es3c43p pio run ...` and
   has stress toggles (Wi-Fi, PSRAM, flash) for checking the panel.
+- The sky animates at about 12 fps: the UI draws straight into the hidden one of two
+  frame buffers, which swap between scans (no tearing), and the per-pixel blend runs on
+  both cores. It's limited by PSRAM bandwidth, not the CPU. Add `-DPROFILE` to
+  `build_flags` for per-stage frame timings in the serial log.
+- Internal RAM is the scarce kind (TLS, Wi-Fi, DMA). TLS allocates with plain `malloc`,
+  so its large buffers land in PSRAM; the status line's `heap ... (min, block)` is
+  internal RAM, normally about 96 KB at its lowest.
 
 ### Feather (dev board), arduino-cli
 
