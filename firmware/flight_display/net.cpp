@@ -13,7 +13,11 @@ static NetInfo info;
 static uint32_t version = 1;
 
 static uint32_t lostSinceMs;     // last time the station link was up (or boot)
-static uint32_t lastRetryMs;
+static uint32_t lastRetryMs;     // last begin()
+static uint32_t retryDelayMs = WIFI_RETRY_MIN_MS;
+// Set by the Wi-Fi event task: a begin() is still scanning / authenticating.
+static volatile bool attempting;
+static volatile uint32_t attemptEndedMs;
 static bool mdnsStarted;
 static bool everOnline;          // since boot
 
@@ -33,12 +37,30 @@ static void setMessage(const char* fmt, const char* arg = "") {
   changed();
 }
 
+static void beginAttempt(const char* ssid, const char* pass) {
+  // disconnect() on an idle radio only queues a stray "left" event; skip it then.
+  if (attempting || WiFi.status() == WL_CONNECTED) WiFi.disconnect();
+  attempting = true;
+  lastRetryMs = millis();
+  WiFi.begin(ssid, pass);
+}
+
 static void beginStation() {
   Settings s = settingsGet();
   if (!s.ssid[0]) return;
-  WiFi.disconnect();
-  WiFi.begin(s.ssid, s.pass);
-  lastRetryMs = millis();
+  beginAttempt(s.ssid, s.pass);
+}
+
+// Down and not in setup: try again once the last attempt has failed and the
+// back-off has passed; restart an attempt that has hung.
+static void stationRetry(uint32_t now) {
+  if (attempting) {
+    if (now - lastRetryMs > WIFI_ATTEMPT_STUCK_MS) beginStation();
+    return;
+  }
+  if (now - attemptEndedMs < retryDelayMs) return;
+  beginStation();
+  retryDelayMs = min<uint32_t>(retryDelayMs * 2, WIFI_RETRY_MAX_MS);
 }
 
 static void startSetup() {
@@ -73,7 +95,26 @@ static void goOnline() {
   changed();
 }
 
+// Why the station link dropped or a join failed (esp_wifi reason codes), and the
+// access point picked, so flaky joins can be told apart from weak signal.
+static void onWifiEvent(arduino_event_id_t event, arduino_event_info_t info) {
+  if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+    uint8_t r = info.wifi_sta_disconnected.reason;
+    if (r == WIFI_REASON_ASSOC_LEAVE) return;  // our own disconnect()
+    attempting = false;
+    attemptEndedMs = millis();
+    Serial.printf("net: wifi disconnected, reason %u (%s), rssi %d\n", r, WiFi.disconnectReasonName((wifi_err_reason_t)r),
+                  info.wifi_sta_disconnected.rssi);
+  } else if (event == ARDUINO_EVENT_WIFI_STA_GOT_IP) {
+    attempting = false;
+    retryDelayMs = WIFI_RETRY_MIN_MS;
+  } else if (event == ARDUINO_EVENT_WIFI_STA_CONNECTED) {
+    Serial.printf("net: wifi associated on channel %u, rssi %d\n", info.wifi_sta_connected.channel, WiFi.RSSI());
+  }
+}
+
 void netBegin() {
+  WiFi.onEvent(onWifiEvent);
   uint64_t mac = ESP.getEfuseMac();
   snprintf(info.apSsid, sizeof info.apSsid, "Flight Display-%02X%02X", (unsigned)((mac >> 32) & 0xFF),
            (unsigned)((mac >> 40) & 0xFF));
@@ -81,18 +122,25 @@ void netBegin() {
 
   WiFi.persistent(false);  // our credentials live in our own NVS namespace
   WiFi.setHostname(HOSTNAME);
+  // Scan every channel and join the strongest access point for the name, not the
+  // first one heard: the fast default missed the router (NO_AP_FOUND) on some boots
+  // and would pick a far mesh node over a near one.
+  WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
+  WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
   lostSinceMs = millis();
 
   // Pick the radio mode once. Switching STA -> AP_STA immediately after bringing the
   // radio up hung the ESP32 (interrupt-watchdog reset loop on every boot).
   if (settingsHaveWifi()) {
     WiFi.mode(WIFI_STA);
-    WiFi.setAutoReconnect(true);
+    WiFi.setSleep(false);  // mains powered; modem sleep only costs join and latency
+    WiFi.setAutoReconnect(false);
     info.mode = NetMode::Connecting;
     beginStation();
   } else {
-    WiFi.setAutoReconnect(true);
+    WiFi.setAutoReconnect(false);
     startSetup();
+    WiFi.setSleep(false);
   }
 }
 
@@ -104,8 +152,7 @@ bool netJoin(const char* ssid, const char* pass) {
   joinStartMs = millis();
   info.joining = true;
   setMessage("Joining \"%s\"...", joinSsid);
-  WiFi.disconnect();
-  WiFi.begin(joinSsid, joinPass);
+  beginAttempt(joinSsid, joinPass);
   return true;
 }
 
@@ -119,7 +166,10 @@ static void pollJoin(uint32_t now) {
     joinActive = false;
     setMessage("Connected to \"%s\". Restarting...", joinSsid);
     restartAtMs = now + 4000;  // long enough to read, and for the page to see it
-  } else if (now - joinStartMs > JOIN_TIMEOUT_MS) {
+  } else if (now - joinStartMs <= JOIN_TIMEOUT_MS) {
+    // Routers often refuse the first try; keep at it until the timeout.
+    if (!attempting && now - attemptEndedMs > WIFI_RETRY_MIN_MS) beginAttempt(joinSsid, joinPass);
+  } else {
     joinActive = false;
     info.joining = false;
     setMessage("Couldn't join \"%s\". Check the password and try again.", joinSsid);
@@ -150,7 +200,7 @@ void netLoop() {
         changed();
       }
       // Auto-reconnect sometimes wedges after a long outage; kick it.
-      if (now - lostSinceMs > WIFI_RETRY_MS && now - lastRetryMs > WIFI_RETRY_MS) beginStation();
+      stationRetry(now);
       if (now - lostSinceMs > (everOnline ? SETUP_AFTER_MS : SETUP_AFTER_BOOT_MS)) {
         startSetup();
         setMessage("Can't reach \"%s\".", settingsGet().ssid);

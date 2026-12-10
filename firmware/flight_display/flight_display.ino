@@ -18,6 +18,7 @@
 #include "net.h"
 #include "night.h"
 #include "portal.h"
+#include "seen.h"
 #include "settings.h"
 #include "sim.h"
 #include "ui.h"
@@ -107,6 +108,7 @@ static void updateNight(const UiStatus& st) {
   bool wake = haveSnap && snap.count && snap.flights[0].notable != Notable::None;
   look = nightLook(simTime(), st.now, cfg, wake);
   flightsSetQuiet(look.quiet);
+  seenFlush(look.quiet);
   if (look.brightness != lastBrightness) {
     displaySetBrightness(look.brightness);
     lastBrightness = look.brightness;
@@ -167,7 +169,7 @@ void setup() {
   Serial.begin(115200);
   delay(200);
   Serial.printf("\nflight display %s starting\n", FW_VERSION);
-  pinMode(PIN_RESET_BUTTON, INPUT);  // the board has its own pull-up
+  pinMode(PIN_RESET_BUTTON, PIN_RESET_BUTTON_MODE);
 
   settingsLoad();
   if (!displayBegin()) Serial.println("display: unexpected size, check board.h rotation");

@@ -5,3 +5,9 @@ tools/preview/out/
 assets/fs/
 assets/logos/src/
 tools/preview/comments.json
+hardware/factory_backup/
+firmware/.pio/
+firmware/.dummy/
+firmware/managed_components/
+firmware/sdkconfig.*
+firmware/dependencies.lock

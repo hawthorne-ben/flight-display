@@ -37,10 +37,67 @@ static char cachedKey[4];   // ICAO of what's in `pixels`, "" = nothing, "-" = k
 static char missingKey[4];
 static uint32_t cachedBg;
 
+#if defined(ARDUINO_ARCH_ESP32) && defined(ASSETS_IN_PSRAM)
+// Every logo's PNG bytes, read once at boot: on the RGB panel any flash access
+// stalls the screen, so lookups while it's running never touch flash.
+struct Preloaded {
+  char key[4];
+  uint8_t* data;
+  size_t n;
+};
+static Preloaded* preloaded;
+static int preloadedCount = -1;  // -1 = not preloaded, use flash
+
+static void preloadLogos() {
+  File dir = LittleFS.open("/logos");
+  int n = 0;
+  for (File f = dir.openNextFile(); f; f = dir.openNextFile()) n++;
+  dir.close();
+  preloaded = (Preloaded*)heap_caps_calloc(n ? n : 1, sizeof(Preloaded), MALLOC_CAP_SPIRAM);
+  if (!preloaded) return;
+  size_t bytes = 0;
+  int i = 0;
+  dir = LittleFS.open("/logos");
+  for (File f = dir.openNextFile(); f && i < n; f = dir.openNextFile()) {
+    const char* name = f.name();  // "ASA.png"
+    if (strlen(name) != 7 || strcmp(name + 3, ".png")) continue;
+    size_t len = f.size();
+    uint8_t* buf = (uint8_t*)heap_caps_malloc(len, MALLOC_CAP_SPIRAM);
+    if (!buf) break;
+    if (f.read(buf, len) != len) {
+      free(buf);
+      continue;
+    }
+    memcpy(preloaded[i].key, name, 3);
+    preloaded[i].key[3] = 0;
+    preloaded[i].data = buf;
+    preloaded[i].n = len;
+    bytes += len;
+    i++;
+  }
+  dir.close();
+  preloadedCount = i;
+  Serial.printf("logos: %d in PSRAM (%u KB)\n", i, (unsigned)(bytes / 1024));
+}
+#endif
+
 // Whole file into a PSRAM buffer. Returns length, 0 if absent. Caller frees.
 static size_t readAsset(const char* path, uint8_t** out) {
 #ifdef ARDUINO_ARCH_ESP32
   if (!mounted) return 0;
+#ifdef ASSETS_IN_PSRAM
+  if (preloadedCount >= 0) {  // "/logos/ASA.png"
+    const char* key = path + 7;
+    for (int i = 0; i < preloadedCount; i++)
+      if (!strncmp(preloaded[i].key, key, 3) && key[3] == '.') {
+        *out = (uint8_t*)heap_caps_malloc(preloaded[i].n, MALLOC_CAP_SPIRAM);
+        if (!*out) return 0;
+        memcpy(*out, preloaded[i].data, preloaded[i].n);
+        return preloaded[i].n;
+      }
+    return 0;  // not on flash either
+  }
+#endif
   File f = LittleFS.open(path, "r");
   if (!f) return 0;
   size_t n = f.size();
@@ -79,6 +136,9 @@ bool logosBegin() {
                 (unsigned)((LittleFS.totalBytes() - LittleFS.usedBytes()) / 1024));
   void* mem = heap_caps_malloc(sizeof(PNG), MALLOC_CAP_SPIRAM);
   if (mem) png = new (mem) PNG();
+#ifdef ASSETS_IN_PSRAM
+  preloadLogos();
+#endif
   return n > 0 && png;
 #else
   mounted = true;

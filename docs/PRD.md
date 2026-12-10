@@ -45,21 +45,25 @@ attention only when something is worth looking up for.
 | | Development | Final |
 |---|---|---|
 | MCU | Feather ESP32 V2 (8 MB flash, 2 MB PSRAM) | ESP32-S3 N16R8 (16 MB flash, 8 MB PSRAM) |
-| Display | Adafruit 3.5" 480x320 HX8357D (SPI) | 4.3" 800x480 IPS, RGB parallel, ST7262-family |
+| Board | | LCD Wiki ES3C43P (sold by Hosyond), arrived 2026-12-08 |
+| Display | Adafruit 3.5" 480x320 HX8357D (SPI) | 4.3" 800x480 IPS, RGB parallel, ST7262-family, 15.5 MHz pixel clock |
 | Input | none | capacitive touch (GT911), BOOT button |
 | Enclosure | none | 3D-printed body with a wooden facade (`hardware/`) |
 
-### Flash budget (measured 2026-12-08, arduino-esp32 3.3.6)
+### Flash budget
 
 | Build | Feather V2 (3.19 MB OTA slot) | ESP32-S3 16 MB (3.0 MB OTA slot) |
 |---|---|---|
-| Firmware 0.3.0 (portal, mDNS, QR, fonts, planes, clouds, PNG logos) | 1.43 MB (42%) | not yet built |
+| Firmware 0.3.0 (portal, mDNS, QR, fonts, planes, clouds, PNG logos), 2026-12-08 | 1.43 MB (42%), arduino-esp32 3.3.6 | not yet built |
+| + satellite ground, 1.5x fonts, 2026-12-09 | 1.53 MB (45%), arduino-esp32 3.3.6 | 1.65 MB (53%), pioarduino core 4.0.0 |
 | + web upload, HTTPS pull update (estimate) | ~1.5 MB (45%) | |
 
 Both boards use partition tables with two OTA app slots (`default_8MB`, and
 `app3M_fat9M_16MB` with a 9.9 MB FAT partition for assets). On the Feather, airline
 logos live in LittleFS on the 1.5 MB `spiffs` partition, flashed separately with
-`tools/fs/flash.sh`; on the final board they move to the SD card. About 1.8 MB is left per slot
+`tools/fs/flash.sh`; on the final board they're on the 9.9 MB data partition (formatted
+LittleFS) and read into PSRAM at boot, as are the satellite tiles around home, so drawing
+never waits on flash. The SD card isn't used. About 1.4 MB is left per slot
 for the planned features (LVGL or extra fonts, a JPEG decoder for photos, map data). Large
 assets such as fonts, map outlines and airline colours go on the FAT partition, not in
 the app image.
@@ -304,12 +308,16 @@ serial log and on the settings page's state API.
    In north flow it's mostly quiet, so the flow indicator should explain why.
 2. Is the bootloader in arduino-esp32 3.3.6 built with app rollback enabled? If not,
    use a custom partition and bootloader config, or rely on a "safe boot" counter in NVS.
+   The final board now builds with pioarduino and a custom sdkconfig, so
+   `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE` can simply be turned on there.
 3. OTA design (deferred for discussion): where to host the images (public GitHub
    releases, or a static bucket), and whether to pull on a schedule, push from the
    settings page, or both.
-4. Does the final board's ST7262 variant need any panel-timing changes from the Sunton
-   8048S043 defaults? Reviews mention horizontal glitching, so use bounce buffers and tune
-   the pixel clock.
+4. ~~Does the final board's ST7262 variant need any panel-timing changes from the Sunton
+   8048S043 defaults?~~ **Answered:** the vendor demo's timing works (4/8/8 porches, falling
+   edge, 15.5 MHz); below about 15 MHz the panel falls into its own colour test. The
+   reviewed "horizontal glitching" was flash access stalling the panel's PSRAM reads; it's
+   fixed by building with pioarduino and running code from PSRAM (see README).
 5. Final enclosure button access: is BOOT reachable for factory reset through a pinhole?
 
 ## 10. Milestones
@@ -317,7 +325,7 @@ serial log and on the settings page's state API.
 |---|---|
 | Dec 8 | Dev firmware running on the breadboard screen |
 | ~Dec 14 | MVP logic done on the breadboard: ranking, "worth a look", setup portal, OTA. **Done Dec 8 except OTA.** |
-| On board arrival | Final-board display backend + 800x480 layout |
+| On board arrival | Final-board display backend + 800x480 layout. **Done Dec 9.** |
 | ~Dec 20 | Enclosure printed and assembled, burn-in run for 48 h on real SEA traffic |
 | Dec 25 | Ships with Wi-Fi and location preloaded, OTA live |
 | January | Section 5 features via OTA |

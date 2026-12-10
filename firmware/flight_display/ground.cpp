@@ -12,6 +12,7 @@
 #include <LittleFS.h>
 #include <WiFiClientSecure.h>
 
+#include "board.h"
 #include "settings.h"
 #endif
 
@@ -30,6 +31,7 @@ float groundMetresPerLayerPx(double lat) {
 }
 
 static volatile uint32_t version = 1;
+static volatile uint32_t clearGen = 1;  // bumps only when the tiles on flash are wiped
 uint32_t groundVersion() { return version; }
 
 static void tilePath(char* out, size_t n, int tx, int ty) {
@@ -84,7 +86,13 @@ static int drawMcu(JPEGDRAW* d) {
 }
 
 // A few decoded tiles (128 KB each); zoomed out, a row of the view crosses up to 3.
+// The bigger screen sees more at once, and on the S3 re-reading a tile means a
+// flash read, which stalls the RGB panel (see JPEG_CACHE below).
+#ifdef GROUND_SLOTS
+static constexpr int SLOTS = GROUND_SLOTS;
+#else
 static constexpr int SLOTS = 6;
+#endif
 struct Slot {
   int tx, ty;
   uint32_t used;
@@ -100,6 +108,68 @@ static struct {
 } misses[24];
 static int missNext;
 static JPEGDEC* jpeg;
+
+// Compressed tiles kept in PSRAM after their first read, so flash is touched once
+// per tile, not every time a slot is reused. Needed on boards whose display scans
+// PSRAM continuously (the ES3C43P): any flash access pauses PSRAM and the panel
+// tears. GROUND_JPEG_CACHE_KB 0 turns it off.
+#if defined(GROUND_JPEG_CACHE_KB) && GROUND_JPEG_CACHE_KB > 0
+#define JPEG_CACHE 1
+// Shared by the UI task (groundTile) and the fetch task (preloading).
+static SemaphoreHandle_t jpegLock = xSemaphoreCreateMutex();  // before either task runs
+// Every planned tile is in the cache (preloaded, nothing evicted): a miss means
+// the tile isn't on flash either, so don't touch flash to find that out.
+static volatile bool jpegAll;
+static volatile uint32_t jpegAllGen;
+static constexpr size_t JPEG_BUDGET = (size_t)GROUND_JPEG_CACHE_KB * 1024;
+static struct JpegEntry {
+  int tx, ty;
+  uint32_t ver, used;
+  uint8_t* data;
+  size_t n;
+} jpegs[(2 * 7 + 1) * (2 * 7 + 1)];  // every tile a plan can hold (MAX_R 7)
+static size_t jpegBytes;
+static uint32_t jpegClock;
+
+static void jpegDrop(JpegEntry& e) {
+  free(e.data);
+  jpegBytes -= e.n;
+  e = {};
+}
+
+// Returns the cached bytes (owned by the cache) or nullptr.
+static const uint8_t* jpegGet(int tx, int ty, size_t& n) {
+  for (JpegEntry& e : jpegs) {
+    if (e.data && e.ver != clearGen) jpegDrop(e);  // home moved, tiles were wiped
+    if (e.data && e.tx == tx && e.ty == ty) {
+      e.used = ++jpegClock;
+      n = e.n;
+      return e.data;
+    }
+  }
+  return nullptr;
+}
+
+// Takes ownership of data; returns false (caller frees) if it can't be kept.
+static bool jpegPut(int tx, int ty, uint8_t* data, size_t n) {
+  if (n > JPEG_BUDGET) return false;
+  while (jpegBytes + n > JPEG_BUDGET) {
+    JpegEntry* old = nullptr;
+    for (JpegEntry& e : jpegs)
+      if (e.data && (!old || e.used < old->used)) old = &e;
+    if (!old) break;
+    jpegDrop(*old);
+    jpegAll = false;  // something planned no longer fits: misses must go to flash
+  }
+  for (JpegEntry& e : jpegs)
+    if (!e.data) {
+      e = {tx, ty, clearGen, ++jpegClock, data, n};
+      jpegBytes += n;
+      return true;
+    }
+  return false;
+}
+#endif
 
 const uint16_t* groundTile(int tx, int ty) {
   for (Slot& s : slots)
@@ -133,14 +203,40 @@ const uint16_t* groundTile(int tx, int ty) {
     char path[48];
     tilePath(path, sizeof path, tx, ty);
     uint8_t* data = nullptr;
-    size_t n = readFile(path, &data);
+    size_t n = 0;
+    bool owned = true;
+#ifdef JPEG_CACHE
+    // Decode straight from the cached bytes while holding the lock, so the
+    // fetch task can't evict them mid-decode.
+    if (jpegLock) xSemaphoreTake(jpegLock, portMAX_DELAY);
+    const uint8_t* hit = jpegGet(tx, ty, n);
+    bool skipFlash = !hit && jpegAll && jpegAllGen == clearGen;
+    if (hit) {
+      data = (uint8_t*)hit;
+      owned = false;
+    } else if (jpegLock) {
+      xSemaphoreGive(jpegLock);
+    }
+    if (!data && !skipFlash) n = readFile(path, &data);
+#else
+    if (!data) n = readFile(path, &data);
+#endif
     if (n && jpeg->openRAM(data, (int)n, drawMcu)) {
       jpeg->setPixelType(RGB565_LITTLE_ENDIAN);
       jpeg->setUserPointer(slot->px);
       ok = jpeg->getWidth() == GROUND_TILE && jpeg->getHeight() == GROUND_TILE && jpeg->decode(0, 0, 0);
       jpeg->close();
     }
-    free(data);
+#ifdef JPEG_CACHE
+    if (!owned) {
+      if (jpegLock) xSemaphoreGive(jpegLock);
+    } else if (ok) {
+      if (jpegLock) xSemaphoreTake(jpegLock, portMAX_DELAY);
+      if (jpegPut(tx, ty, data, n)) owned = false;
+      if (jpegLock) xSemaphoreGive(jpegLock);
+    }
+#endif
+    if (owned) free(data);
   }
   if (!ok) {
     misses[missNext] = {tx, ty, version};
@@ -188,7 +284,10 @@ struct Plan {
   int cx, cy, r;
   int16_t order[(2 * MAX_R + 1) * (2 * MAX_R + 1)][2];  // offsets, nearest first
   int count, next;
+  int failed;        // downloads that failed on this pass
+  uint32_t endedMs;  // when a pass with failures ended (0 = not yet)
 };
+static constexpr uint32_t RETRY_MS = 10UL * 60 * 1000;
 static Plan plan;
 
 static void clearTiles() {
@@ -207,6 +306,7 @@ static void clearTiles() {
     } while (n == 64);
     d.close();
   }
+  clearGen++;
   version++;
 }
 
@@ -266,6 +366,8 @@ static void replan(const Settings& cfg) {
       plan.order[j - 1][1] = b;
     }
   plan.next = 0;
+  plan.failed = 0;
+  plan.endedMs = 0;
   status = {0, plan.count, false};
   char path[48];
   for (int i = 0; i < plan.count; i++) {
@@ -286,7 +388,10 @@ static bool download(int tx, int ty) {
   HTTPClient http;
   http.setConnectTimeout(8000);
   http.setTimeout(10000);
-  if (!http.begin(client, url)) return false;
+  if (!http.begin(client, url)) {
+    Serial.printf("ground: tile %d,%d: http.begin failed\n", tx, ty);
+    return false;
+  }
   int code = http.GET();
   bool ok = false;
   if (code == 200) {
@@ -294,11 +399,29 @@ static bool download(int tx, int ty) {
     if (f) {
       int n = http.writeToStream(&f);
       f.close();
-      ok = n > 1000 && LittleFS.rename(tmp, path);
-      if (!ok) LittleFS.remove(tmp);
+      // A real JPEG, however small: open ocean compresses to under 1 KB, so size
+      // alone can't tell a tile from an error page. Check the JPEG start marker.
+      bool jpeg = false;
+      if (n > 100) {
+        File r = LittleFS.open(tmp, "r");
+        uint8_t head[3] = {};
+        if (r) {
+          r.read(head, 3);
+          r.close();
+        }
+        jpeg = head[0] == 0xFF && head[1] == 0xD8 && head[2] == 0xFF;
+      }
+      ok = jpeg && LittleFS.rename(tmp, path);
+      if (!ok) {
+        LittleFS.remove(tmp);
+        Serial.printf("ground: tile %d,%d: wrote %d bytes, not kept\n", tx, ty, n);
+      }
+    } else {
+      Serial.printf("ground: tile %d,%d: can't open %s for writing\n", tx, ty, tmp);
     }
   } else {
-    Serial.printf("ground: tile %d,%d failed (%d)\n", tx, ty, code);
+    Serial.printf("ground: tile %d,%d failed (%d %s), heap %u, largest block %u\n", tx, ty, code,
+                  http.errorToString(code).c_str(), (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
   }
   http.end();
   return ok;
@@ -311,6 +434,50 @@ void groundSetCentre(bool on, float lat, float lon) {
   centreLon = lon;
   centreOn = on;
 }
+
+#ifdef JPEG_CACHE
+// Once every planned tile is on flash, read them all into the PSRAM cache in one
+// go (nearest first), so drawing never has to touch flash: on the RGB panel any
+// flash access stalls the screen. One burst of glitches at boot instead of one
+// per tile as the view wanders.
+static void preloadTiles() {
+  static uint32_t doneVer;
+  if (plan.next < plan.count || doneVer == version) return;
+  doneVer = version;
+  uint32_t t0 = millis();
+  int loaded = 0, cached = 0;
+  bool all = true;
+  char path[48];
+  for (int i = 0; i < plan.count; i++) {
+    int tx = plan.cx + plan.order[i][0], ty = plan.cy + plan.order[i][1];
+    size_t n;
+    xSemaphoreTake(jpegLock, portMAX_DELAY);
+    bool have = jpegGet(tx, ty, n) != nullptr;
+    xSemaphoreGive(jpegLock);
+    if (have) {
+      cached++;
+      continue;
+    }
+    tilePath(path, sizeof path, tx, ty);
+    uint8_t* data = nullptr;
+    n = readFile(path, &data);
+    if (!n) continue;  // not on flash (download failed or flash full): a miss is right
+    xSemaphoreTake(jpegLock, portMAX_DELAY);
+    bool kept = jpegPut(tx, ty, data, n);
+    xSemaphoreGive(jpegLock);
+    if (!kept) {
+      free(data);
+      all = false;
+      break;
+    }
+    loaded++;
+  }
+  jpegAllGen = clearGen;
+  jpegAll = all;
+  Serial.printf("ground: %d tiles in PSRAM (%d read now, %u KB, %lu ms)%s\n", loaded + cached, loaded,
+                (unsigned)(jpegBytes / 1024), (unsigned long)(millis() - t0), all ? "" : ", cache full");
+}
+#endif
 
 void groundDownloadStep() {
   if (!LittleFS.totalBytes()) return;  // no filesystem
@@ -337,12 +504,31 @@ void groundDownloadStep() {
       plan.next = plan.count;
       break;
     }
-    if (!download(tx, ty)) break;  // try again next round
     plan.next++;
+    if (!download(tx, ty)) {
+      // Move on: one bad tile mustn't hold up the rest (or keep the flash busy
+      // retrying, which on the RGB panel means a glitching screen). The whole
+      // plan is walked again in RETRY_MS for whatever is still missing.
+      plan.failed++;
+      break;
+    }
     fetched++;
     status.have++;
     version++;
   }
+  if (plan.next >= plan.count && plan.failed) {
+    if (!plan.endedMs) {
+      plan.endedMs = millis() | 1;  // a pass ended with failures: wait, then retry
+    } else if (millis() - plan.endedMs > RETRY_MS) {
+      Serial.printf("ground: retrying %d missing tiles\n", plan.failed);
+      plan.next = 0;
+      plan.failed = 0;
+      plan.endedMs = 0;
+    }
+  }
+#ifdef JPEG_CACHE
+  preloadTiles();
+#endif
   if (fetched && plan.next >= plan.count)
     Serial.printf("ground: %d of %d tiles on flash, %u KB free\n", status.have, status.want,
                   (unsigned)((LittleFS.totalBytes() - LittleFS.usedBytes()) / 1024));

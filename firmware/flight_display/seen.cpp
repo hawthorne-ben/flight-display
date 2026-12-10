@@ -26,11 +26,13 @@ struct SeenSet {
     strncpy(rec[next], s, W);
     next = (next + 1) % N;
     if (count < N) count++;
-    Preferences p;
-    if (p.begin("seen", false)) {
-      p.putBytes(key, rec, count * W);
-      p.end();
-    }
+    dirty = true;  // saved later in a batch: see seenFlush()
+  }
+  bool dirty = false;
+  void save(Preferences& p) {
+    if (!dirty) return;
+    p.putBytes(key, rec, count * W);
+    dirty = false;
   }
 };
 
@@ -92,6 +94,33 @@ bool seenAirline(const char* a) {
   bool r = airlines.has(a);
   xSemaphoreGive(lock);
   return r;
+}
+
+// Writing NVS touches flash, which stalls the RGB panel, so learned entries are
+// kept in RAM and saved together: in quiet hours (the screen is dim and still),
+// or after SEEN_SAVE_MAX_MS whatever the time. A power cut loses at most that much.
+static constexpr uint32_t SEEN_SAVE_MAX_MS = 6UL * 60 * 60 * 1000;
+void seenFlush(bool quiet) {
+  static uint32_t dirtySince;
+  xSemaphoreTake(lock, portMAX_DELAY);
+  bool dirty = types.dirty || airlines.dirty;
+  xSemaphoreGive(lock);
+  if (!dirty) {
+    dirtySince = 0;
+    return;
+  }
+  if (!dirtySince) dirtySince = millis() | 1;
+  if (!quiet && millis() - dirtySince < SEEN_SAVE_MAX_MS) return;
+  Preferences p;
+  if (!p.begin("seen", false)) return;
+  xSemaphoreTake(lock, portMAX_DELAY);
+  types.save(p);
+  airlines.save(p);
+  uint16_t nt = types.count, na = airlines.count;
+  xSemaphoreGive(lock);
+  p.end();
+  dirtySince = 0;
+  Serial.printf("seen: saved (%u types, %u airlines)\n", nt, na);
 }
 
 void seenAddAirline(const char* a) {

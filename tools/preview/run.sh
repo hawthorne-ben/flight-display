@@ -1,7 +1,14 @@
 #!/bin/sh
 # Render the UI on the Mac with fake flights, no hardware needed.
 # Builds ui.cpp + Adafruit_GFX against tiny Arduino stubs; PNGs land in out/.
+#   tools/preview/run.sh              480x320 dev screen (Feather)
+#   BOARD=es3c43p tools/preview/run.sh  800x480 final board
 set -e
+case "${BOARD:-feather}" in
+  feather) BOARD_DEF=BOARD_FEATHER_V2_HX8357; LOGO=44 ;;
+  es3c43p) BOARD_DEF=BOARD_ES3C43P; LOGO=72 ;;
+  *) echo "BOARD: feather or es3c43p"; exit 1 ;;
+esac
 cd "$(dirname "$0")"
 GFX="${GFX:-$HOME/Documents/Arduino/libraries/Adafruit_GFX_Library}"
 FW=../../firmware/flight_display
@@ -14,7 +21,7 @@ python3 ../ground/fetch.py 47.62 -122.32 out 4  # only fetches what's missing
 for f in adler32 crc32 infback inffast inflate inftrees zutil; do
   clang -w -c "$PNGDEC/$f.c" -I "$PNGDEC" -o out/obj/$f.o
 done
-clang++ -std=c++17 -w -DARDUINO=10819 -DASSET_ROOT="\"$PWD/../../assets/fs/44\"" -DGROUND_ROOT="\"$PWD/out\"" \
+clang++ -std=c++17 -w -DARDUINO=10819 -D$BOARD_DEF -DASSET_ROOT="\"$PWD/../../assets/fs/$LOGO\"" -DGROUND_ROOT="\"$PWD/out\"" \
   -I stub -I "$GFX" -I "$FW" -I "$PNGDEC" -I "$JPEGDEC" \
   render.cpp "$FW/ui.cpp" "$FW/airlines.cpp" "$FW/planes.cpp" "$FW/logos.cpp" "$FW/clouds.cpp" "$FW/ground.cpp" \
   "$PNGDEC/PNGdec.cpp" "$JPEGDEC/JPEGDEC.cpp" \
@@ -27,7 +34,8 @@ import sys, glob, os
 from PIL import Image, ImageDraw
 d = sys.argv[1]
 fs = sorted(f for f in glob.glob(os.path.join(d, "[0-9]*.png")))
-W, H, GAP, LABEL = 480, 320, 16, 22
+W, H = Image.open(fs[0]).size
+GAP, LABEL = 16, 22
 rows = (len(fs) + 1) // 2
 sheet = Image.new("RGB", (2 * W + 3 * GAP, rows * (H + LABEL + GAP) + GAP), (40, 40, 44))
 draw = ImageDraw.Draw(sheet)

@@ -14,11 +14,16 @@
 // Wi-Fi recovery
 #define UI_FPS 10                // loading animation; frames are ~panel-only pushes
 #define SKY_STEP_MS 1000         // ground and clouds move this often once there's data
-#define WIFI_RETRY_MS 30000         // re-kick the station connection this often while it's down
-#define SETUP_AFTER_BOOT_MS 30000   // not online yet since boot: show setup this soon
+// Station retries: one loop of our own (the library's auto-reconnect is off, it
+// fought ours), waiting this long after a failed attempt, doubling up to the max.
+// Routers often refuse the first try or two (AUTH_FAIL / ASSOC_FAIL at full signal).
+#define WIFI_RETRY_MIN_MS 2000
+#define WIFI_RETRY_MAX_MS 15000
+#define WIFI_ATTEMPT_STUCK_MS 20000 // an attempt that hasn't finished by now is restarted
+#define SETUP_AFTER_BOOT_MS 60000   // not online yet since boot: show setup this soon
 #define SETUP_AFTER_MS (5UL * 60 * 1000)  // was online, then lost it: wait longer (router reboots)
 #define SETUP_RETRY_MS 60000        // in setup mode, retry the old network this often (only when no phone is joined)
-#define JOIN_TIMEOUT_MS 20000       // how long to try new credentials from the setup page
+#define JOIN_TIMEOUT_MS 30000       // how long to try new credentials from the setup page (retrying)
 #define FACTORY_RESET_HOLD_MS 10000
 
 #define FETCH_INTERVAL_MS 15000  // feed poll period; be polite to the free API

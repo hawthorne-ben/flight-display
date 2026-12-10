@@ -13,7 +13,7 @@ ESPTOOL=$(ls -d $TOOLS/esptool_py/*/esptool | tail -1)
 # Offsets/sizes from the core's partition tables (default_8MB, app3M_fat9M_16MB).
 case $BOARD in
   feather) SIZE_PX=44; CHIP=esp32;   OFFSET=0x670000; LEN=0x180000; BAUD=460800 ;;
-  s3)      SIZE_PX=72; CHIP=esp32s3; OFFSET=0x610000; LEN=0x9E0000; BAUD=921600 ;;
+  s3)      SIZE_PX=72; CHIP=esp32s3; OFFSET=0x610000; LEN=0x9E0000; BAUD=460800 ;;
   *) echo "board: feather or s3"; exit 1 ;;
 esac
 

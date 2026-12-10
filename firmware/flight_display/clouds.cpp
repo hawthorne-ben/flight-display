@@ -1,5 +1,6 @@
 #include "clouds.h"
 
+#include "board.h"
 #include "ground.h"
 
 #include <limits.h>
@@ -47,7 +48,15 @@ static inline int noise(int u, int v, int shift) {
 }
 
 // Four octaves (128..16 px), lattices offset so no straight edges line up.
+// Block coords into the noise's units: features keep their physical size on a
+// denser screen (UI_SCALE in board.h). Floor division, so no seam at 0.
+static inline int unscale(int u) {
+  return UI_SCALE_NUM == UI_SCALE_DEN ? u : (u * UI_SCALE_DEN - (u < 0 ? UI_SCALE_NUM - 1 : 0)) / UI_SCALE_NUM;
+}
+
 static inline int density(int u, int v, int seed) {
+  u = unscale(u);
+  v = unscale(v);
   int n = noise(u + seed, v, 7) * 7 + noise(u + 517, v + 211 + seed, 6) * 5 + noise(u - 91 - seed, v + 733, 5) * 3 +
           noise(u + 1301, v - 377 - seed, 4);
   return n >> 4;
@@ -150,14 +159,15 @@ static void derive(const SkyLook& k) {
   P.shade = mix(Rgb{18, 21, 30}, shadeDay, d256);
 
   float az = k.sunAzDeg * (float)M_PI / 180.0f, sx = sinf(az), sy = -cosf(az);  // screen: toward the sun
-  P.sunDx = (int)lroundf(sx * 6);
-  P.sunDy = (int)lroundf(sy * 6);
+  const float ui = (float)UI_SCALE_NUM / UI_SCALE_DEN;
+  P.sunDx = (int)lroundf(sx * 6 * ui);
+  P.sunDy = (int)lroundf(sy * 6 * ui);
   float el = clampf(k.sunElevDeg, 2, 70);
   P.relief = day * (0.5f + 1.6f * (1 - (el - 2) / 68)) + 0.3f;  // low sun: deeper relief
 
   float len = clampf(4.0f / tanf(el * (float)M_PI / 180.0f), 2, 12);  // cloud shadows reach further at low sun
-  P.shadowDx = (int)lroundf(sx * len);
-  P.shadowDy = (int)lroundf(sy * len);
+  P.shadowDx = (int)lroundf(sx * len * ui);
+  P.shadowDy = (int)lroundf(sy * len * ui);
   P.shadowK = (int)(140 * day * sunLight);
   P.glow = scale(Rgb{30, 19, 9}, clamp256(night * 256));
   P.night256 = clamp256(night * 256);
@@ -294,10 +304,10 @@ static bool sample(float fx, float fy, int& r, int& g, int& b) {
 // the dark, bluish part; town is bright and grey, and gets the lights at night.
 static bool satelliteBlock(int bu, int bv, uint8_t* o) {
   // Block centre in tile pixels; four taps around it, spread to cover the block
-  // when zoomed out (no shimmer) and soften a little when zoomed in (no mosaic).
+  // when zoomed out (no shimmer).
   const float inv = 1 / (2 * groundScale);
   const float fx = (2 * bu + 1) * inv - 0.5f, fy = (2 * bv + 1) * inv - 0.5f;
-  const float rad = 0.4f * fmaxf(1.0f, 2 * inv);
+  const float rad = groundScale > 1 ? 0.5f : 0.4f * fmaxf(1.0f, 2 * inv);
   int r = 0, g = 0, b = 0;
   if (!sample(fx - rad, fy - rad, r, g, b) || !sample(fx + rad, fy - rad, r, g, b) ||
       !sample(fx - rad, fy + rad, r, g, b) || !sample(fx + rad, fy + rad, r, g, b))
@@ -305,6 +315,20 @@ static bool satelliteBlock(int bu, int bv, uint8_t* o) {
   r >>= 2;
   g >>= 2;
   b >>= 2;
+  // Magnified (low altitude): one bilinear tap at the centre, sharpened against
+  // the four around it (unsharp mask), so stretched imagery reads crisp, not smeared.
+  if (groundScale > 1) {
+    int cr = 0, cg = 0, cb = 0;
+    if (sample(fx, fy, cr, cg, cb)) {
+      const int k = (int)(160 * fminf(1.0f, groundScale - 1));  // /256: up to ~0.6
+      r = cr + (cr - r) * k / 256;
+      g = cg + (cg - g) * k / 256;
+      b = cb + (cb - b) * k / 256;
+      r = r < 0 ? 0 : r > 255 ? 255 : r;
+      g = g < 0 ? 0 : g > 255 ? 255 : g;
+      b = b < 0 ? 0 : b > 255 ? 255 : b;
+    }
+  }
   int L = (r * 77 + g * 150 + b * 29) >> 8;
   bool water = L < 34 && b >= r;
   int townAmt = townOf(r, g, b);  // roofs and roads: bright and unsaturated
@@ -451,9 +475,10 @@ void cloudsDraw(uint16_t* fb, int16_t fbW, int16_t x0, int16_t y0, int16_t w, in
     const uint8_t* cRow = cloud.at(0, wrap((y0 + y - coy) >> 1, cloud.bh));
     const uint8_t* sRow = cloud.at(0, wrap(((y0 + y - coy) >> 1) + P.shadowDy, cloud.bh));
     // A light vignette at the top and bottom edges, like a lens.
+    constexpr int V = 60 * UI_SCALE_NUM / UI_SCALE_DEN;
     float fy = 1;
-    if (y < 60) fy = 1 - (1 - y / 60.0f) * (1 - y / 60.0f);
-    else if (y > h - 60) fy = 1 - (1 - (h - y) / 60.0f) * (1 - (h - y) / 60.0f);
+    if (y < V) fy = 1 - (1 - y / (float)V) * (1 - y / (float)V);
+    else if (y > h - V) fy = 1 - (1 - (h - y) / (float)V) * (1 - (h - y) / (float)V);
     const int vk = 256 - (int)((1 - fy) * P.vignette);
     uint16_t* out = fb + (y0 + y) * fbW + x0;
     const int dy = (y & 1) << 1;
