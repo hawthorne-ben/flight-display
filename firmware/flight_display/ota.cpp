@@ -258,6 +258,9 @@ void install(const Manifest& m) {
     sha.add(chunk, n);
     total += n;
     setStatus(OtaPhase::Downloading, (uint8_t)(total * 100ULL / m.size), nullptr, nullptr);
+    // A fast TLS download is all CPU on core 0, shared with the scene helper: without a
+    // pause the idle task starves and the watchdog restarts the board.
+    vTaskDelay(pdMS_TO_TICKS(2));
   }
   closeGet(c);
   sha.calculate();
