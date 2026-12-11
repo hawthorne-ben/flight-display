@@ -89,19 +89,37 @@ static bool storeMount() { return storeReady(); }
 // ---------------------------------------------------------------- reading
 
 // Whole file into memory (PSRAM on the board). Returns length, 0 if absent. Caller frees.
+#ifdef ARDUINO_ARCH_ESP32
+// The UI task (drawing) and the fetch task (prefetch) both read tiles: one at a time.
+static SemaphoreHandle_t readLock = xSemaphoreCreateMutex();
+static const char* readWhy = "";  // why the last read came back empty, for the log
+#endif
 static size_t readFile(const char* path, uint8_t** out) {
 #ifdef ARDUINO_ARCH_ESP32
-  if (!storeReady) return 0;
-  File f = store.open(path, "r");
-  if (!f) return 0;
-  size_t n = f.size();
-  *out = (uint8_t*)heap_caps_malloc(n, MALLOC_CAP_SPIRAM);
-  if (!*out) {
-    f.close();
+  if (!storeReady) {
+    readWhy = "no card yet";
     return 0;
   }
-  n = f.read(*out, n);
-  f.close();
+  xSemaphoreTake(readLock, portMAX_DELAY);
+  size_t n = 0, want = 0;
+  readWhy = "open";
+  File f = store.open(path, "r");
+  if (f) {
+    want = f.size();
+    *out = (uint8_t*)heap_caps_malloc(want, MALLOC_CAP_SPIRAM);
+    readWhy = "no memory";
+    if (*out) {
+      n = f.read(*out, want);
+      readWhy = n == want ? "" : "short read";
+      if (n != want) {
+        free(*out);
+        *out = nullptr;
+        n = 0;
+      }
+    }
+    f.close();
+  }
+  xSemaphoreGive(readLock);
   return n;
 #else  // host preview: GROUND_ROOT holds the same layout as the device
 #ifndef GROUND_ROOT
@@ -274,7 +292,7 @@ const uint16_t* groundTile(int z, int tx, int ty) {
     jpeg = new JPEGDEC();
 #endif
   }
-  bool ok = false;
+  bool ok = false, gotBytes = false;
   if (slot->px && jpeg) {
     char path[48];
     tilePath(path, sizeof path, z, tx, ty);
@@ -314,9 +332,15 @@ const uint16_t* groundTile(int z, int tx, int ty) {
       if (jpegLock) xSemaphoreGive(jpegLock);
     }
 #endif
+    gotBytes = data != nullptr;
     if (owned) free(data);
   }
+  if (!ok && !storeReady) return nullptr;  // not mounted yet: not a miss, ask again later
   if (!ok) {
+#ifdef ARDUINO_ARCH_ESP32
+    static uint32_t missLogs;
+    if (missLogs++ < 40) Serial.printf("ground: z%d tile missed (%s)\n", z, gotBytes ? "decode" : readWhy);
+#endif
     misses[missNext] = {z, tx, ty, version};
     missNext = (missNext + 1) % 24;
     return nullptr;
@@ -419,6 +443,8 @@ struct PlanTile {
   bool roads;  // a road map for this z13 area, not a photo
   int32_t x, y;
   float d;  // distance from home, in tiles at its zoom (for ordering)
+  bool have;  // stored: checked once at replan, then kept up to date, so walking
+              // the plan never goes back to the card
 };
 struct Plan {
   float lat = NAN, lon = NAN;
@@ -552,7 +578,12 @@ static void replan(const Settings& cfg) {
   char path[48];
   for (int i = 0; i < count; i++) {
     planPath(path, sizeof path, plan.t[i]);
-    if (store.exists(path)) status.have++;
+    plan.t[i].have = store.exists(path);
+    if (plan.t[i].have) status.have++;
+    // The SD driver busy-waits on SPI and this task outranks the idle task: with
+    // the blend helper also on this core, ~500 checks starve it past the task
+    // watchdog (5 s) and reset the board. Yield now and then.
+    if ((i & 7) == 7) vTaskDelay(1);
   }
   status.loading = status.have < status.want;
   Serial.printf("ground: %d of %d tiles (z%d-%d) around home stored, checked in %lu ms\n", status.have, status.want,
@@ -816,12 +847,12 @@ void groundDownloadStep() {
   int fetched = 0;
   char path[48];
   while (plan.next < plan.count && fetched < maxTiles && millis() - start < maxMs) {
-    const PlanTile& t = plan.t[plan.next];
-    planPath(path, sizeof path, t);
-    if (store.exists(path)) {
+    PlanTile& t = plan.t[plan.next];
+    if (t.have) {
       plan.next++;
       continue;
     }
+    planPath(path, sizeof path, t);
 #ifndef GROUND_ON_SD
     if (LittleFS.totalBytes() - LittleFS.usedBytes() < KEEP_FREE + 40 * 1024) {
       if (!status.full) Serial.printf("ground: flash full at %d of %d tiles\n", status.have, status.want);
@@ -843,10 +874,12 @@ void groundDownloadStep() {
       break;
     }
     if (got == Got::None) {
-      status.want--;  // nothing to have there
+      t.have = true;  // nothing to have there: don't ask again on a retry pass
+      status.want--;
       continue;
     }
     fetched++;
+    t.have = true;
     plan.passGot++;
     status.have++;
     version++;
@@ -877,7 +910,80 @@ void groundDownloadStep() {
 #endif
 }
 
+// ---------------------------------------------------------------- prefetch
+
+#ifdef JPEG_CACHE
+static portMUX_TYPE prefetchMux = portMUX_INITIALIZER_UNLOCKED;
+static struct Prefetch {
+  double cx, cy;
+  float halfW, halfH, scale, vx, vy;
+  uint32_t seq;
+} prefetchReq;
+static uint32_t prefetchDone;
+
+void groundPrefetch(double cx, double cy, float halfW, float halfH, float scale, float vx, float vy) {
+  portENTER_CRITICAL(&prefetchMux);
+  const uint32_t seq = prefetchReq.seq + 1;
+  prefetchReq = {cx, cy, halfW, halfH, scale, vx, vy, seq};
+  portEXIT_CRITICAL(&prefetchMux);
+}
+
+void groundPrefetchStep() {
+  portENTER_CRITICAL(&prefetchMux);
+  const Prefetch r = prefetchReq;
+  portEXIT_CRITICAL(&prefetchMux);
+  if (r.seq == prefetchDone || !storeReady) return;
+  prefetchDone = r.seq;
+  const int z = groundLevelFor(r.scale);
+  const double k = (double)(1 << (z - GROUND_ZOOM)) / 2;  // tile px per layer px at that level
+  const uint32_t t0 = millis();
+  int read = 0, cached = 0;
+  size_t used = 0;
+  char path[48];
+  // The view now, then where it'll be along the way: as far ahead as 70% of the
+  // cache holds, so the tiles in view now aren't pushed out.
+  for (int ahead = 0; ahead <= 120 && used < JPEG_BUDGET * 7 / 10; ahead += 30) {
+    const double cx = r.cx + r.vx * ahead, cy = r.cy + r.vy * ahead;
+    const int tx0 = (int)floor((cx - r.halfW) * k / GROUND_TILE), tx1 = (int)floor((cx + r.halfW) * k / GROUND_TILE);
+    const int ty0 = (int)floor((cy - r.halfH) * k / GROUND_TILE), ty1 = (int)floor((cy + r.halfH) * k / GROUND_TILE);
+    for (int ty = ty0; ty <= ty1 && used < JPEG_BUDGET * 7 / 10; ty++)
+      for (int tx = tx0; tx <= tx1 && used < JPEG_BUDGET * 7 / 10; tx++) {
+        if (prefetchReq.seq != r.seq) return;  // a newer view: start over on that
+        size_t n;
+        xSemaphoreTake(jpegLock, portMAX_DELAY);
+        const bool have = jpegGet(z, tx, ty, n) != nullptr;  // also marks it recently used
+        xSemaphoreGive(jpegLock);
+        if (have) {
+          used += n;
+          cached++;
+          continue;
+        }
+        tilePath(path, sizeof path, z, tx, ty);
+        uint8_t* data = nullptr;
+        n = readFile(path, &data);
+        if (n) {
+          xSemaphoreTake(jpegLock, portMAX_DELAY);
+          const bool kept = jpegPut(z, tx, ty, data, n);
+          xSemaphoreGive(jpegLock);
+          if (!kept) free(data);
+          used += n;
+          read++;
+        }
+        vTaskDelay(1);  // the SD driver busy-waits: let the idle task run
+      }
+  }
+  if (read)
+    Serial.printf("ground: prefetched %d tiles at z%d (%d already cached), %u KB, %lu ms\n", read, z, cached,
+                  (unsigned)(used / 1024), (unsigned long)(millis() - t0));
+}
 #else
+void groundPrefetch(double, double, float, float, float, float, float) {}
+void groundPrefetchStep() {}
+#endif
+
+#else
+void groundPrefetch(double, double, float, float, float, float, float) {}
+void groundPrefetchStep() {}
 void groundDownloadStep() {}
 void groundSetCentre(bool, float, float) {}
 #endif

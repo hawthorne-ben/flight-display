@@ -528,7 +528,8 @@ static void placeGround(const Snapshot* s, const UiStatus& st) {
   fdt = fdt < 0 ? 0 : fdt > 1 ? 1 : fdt;
   lastMs = st.nowMs;
   const char* hex = f ? f->hex : "";
-  if (!placed || zoom != lastZoom || strcmp(hex, lastHex) || fabs(x - curX) > U(80) || fabs(y - curY) > U(80)) {
+  const bool cut = !placed || zoom != lastZoom || strcmp(hex, lastHex) || fabs(x - curX) > U(80) || fabs(y - curY) > U(80);
+  if (cut) {
     // New plane, new zoom, or way off: cut.
     curX = x;
     curY = y;
@@ -552,6 +553,14 @@ static void placeGround(const Snapshot* s, const UiStatus& st) {
     }
     curX = nx;
     curY = ny;
+  }
+  // Have the fetch task load the tiles for this view and the way ahead into memory:
+  // on a new view, then now and then as it moves along.
+  static uint32_t prefetchMs;
+  if (cut || st.nowMs - prefetchMs > 15000) {
+    prefetchMs = st.nowMs;
+    groundPrefetch((curX + PANEL_W / 2.0) / zoom, (curY + SCREEN_H / 2.0) / zoom, PANEL_W / 2.0f / zoom,
+                   SCREEN_H / 2.0f / zoom, zoom, vx / zoom, vy / zoom);
   }
   cloudsSetGround(curX, curY, zoom);  // a frame every SKY_STEP_MS
 }

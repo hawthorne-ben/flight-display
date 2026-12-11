@@ -60,7 +60,7 @@
 // Assets are read from flash once, into PSRAM, so drawing never waits on flash. On the
 // stock build any flash access tore the panel; the PlatformIO build fixes that at the
 // root (code runs from PSRAM), and these keep flash traffic down regardless.
-#define GROUND_JPEG_CACHE_KB 2048 // compressed tiles kept in PSRAM, all of home preloaded
+#define GROUND_JPEG_CACHE_KB 1024 // compressed tiles kept in PSRAM, all of home preloaded
 #define ASSETS_IN_PSRAM           // logos read into PSRAM at boot
 #define SKY_STEP_MS 66            // ~15 fps: drawn straight into a second frame buffer, blended on both cores
 // Ground imagery: USGS aerial photos (public domain, US only) at z12-z14, on the SD

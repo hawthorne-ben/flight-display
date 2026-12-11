@@ -44,6 +44,14 @@ uint32_t groundVersion();
 static constexpr int ROAD_ZOOM = 14, ROAD_AREA_ZOOM = 13, ROAD_PX = 512;
 int groundRoadAt(int rx, int ry);
 
+// Warm the tile cache for a view (UI task; the fetch task does the reading): its
+// centre and half-size in layer px, its scale, and how fast it moves (layer px a
+// second). Loads the tiles in view now, then those along the way ahead, so drawing
+// reads from memory, not the card. Call on a new view and now and then as it moves.
+void groundPrefetch(double cx, double cy, float halfW, float halfH, float scale, float vx, float vy);
+// Fetch task: does the latest prefetch request, if any.
+void groundPrefetchStep();
+
 // Moving the centre clears the tiles, like moving home does.
 void groundSetCentre(bool on, float lat, float lon);
 
