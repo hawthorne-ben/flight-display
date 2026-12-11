@@ -23,3 +23,6 @@ tools/sprites/contact_sheet*.png
 
 # Python bytecode
 __pycache__/
+
+# OTA release builds (tools/release.sh)
+dist/

@@ -118,6 +118,14 @@ footer{text-align:center;font-size:12px;color:var(--muted);margin-top:24px}foote
 <div class="msg" id="prefMsg"></div>
 </section>
 
+<section>
+<h2>Software</h2>
+<p class="hint" id="otaInfo"></p>
+<button id="otaCheck" type="button">Check for updates</button>
+<div class="msg" id="otaMsg"></div>
+<details><summary>Recent restarts and updates</summary><ul id="otaHist" class="hint"></ul></details>
+</section>
+
 <footer><div id="foot"></div><div id="sky"></div>
 <div>Ground imagery: <a href="https://s2maps.eu" target="_blank" rel="noopener">Sentinel-2 cloudless</a> by EOX IT Services GmbH
 (contains modified Copernicus Sentinel data 2023). Weather: <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a>.</div></footer>
@@ -202,6 +210,13 @@ async function loadState(){
   if(s.cloudCover>=0)sky.push('cloud cover '+s.cloudCover+'%');
   $('sky').textContent=sky.join(' · ');
   $('join').disabled=s.joining;
+  const o=s.ota||{};
+  $('otaInfo').textContent='Running '+s.version+(o.pending?' (new: confirming)':'')+'. It checks for updates every night and installs them itself.';
+  if(o.phase&&o.phase!=='idle')setMsg($('otaMsg'),o.phase==='downloading'?'Downloading '+o.latest+': '+o.pct+'%':o.phase==='restarting'?'Installed '+o.latest+', restarting':'Checking...','');
+  else if(o.message)setMsg($('otaMsg'),o.message,/^(Up to date|Updated)/.test(o.message)?'good':'');
+  const ul=$('otaHist');ul.textContent='';
+  for(const h of o.history||[]){const li=document.createElement('li');
+    li.textContent=(h.at?new Date(h.at*1000).toLocaleString():'time unknown')+' · '+h.ver+' · '+h.what+(h.why?' ('+h.why+')':'');ul.append(li);}
 }
 
 async function scan(){
@@ -309,6 +324,10 @@ $('savePrefs').onclick=async()=>{
   try{const j=await (await fetch('/api/prefs',{method:'POST',body})).json();
     setMsg($('prefMsg'),j.ok?'Saved.':(j.error||'Couldn\'t save.'),j.ok?'good':'bad');if(j.ok)delete $('savePrefs').dataset.touched;
   }catch(e){setMsg($('prefMsg'),'Couldn\'t reach the display.','bad');}
+};
+
+$('otaCheck').onclick=async()=>{
+  try{await fetch('/api/ota/check',{method:'POST'});setMsg($('otaMsg'),'Checking...','');}catch(e){setMsg($('otaMsg'),'Couldn\'t reach the display.','bad');}
 };
 
 fillHours();

@@ -1,4 +1,5 @@
 #include "portal.h"
+#include "ota.h"
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
@@ -72,6 +73,7 @@ static void handleState() {
   gr["loading"] = g.loading;
   doc["cloudCover"] = weatherCloudCover();
   doc["version"] = FW_VERSION;
+  otaStateJson(doc["ota"].to<JsonObject>());
   doc["host"] = HOSTNAME;
   sendJson(doc);
 }
@@ -202,6 +204,12 @@ void portalBegin() {
   server.on("/api/wifi", HTTP_POST, handleWifi);
   server.on("/api/settings", HTTP_POST, handleSettings);
   server.on("/api/prefs", HTTP_POST, handlePrefs);
+  server.on("/api/ota/check", HTTP_POST, [] {  // only asks the board to look on GitHub
+    otaRequestCheck();
+    JsonDocument doc;
+    doc["ok"] = true;
+    sendJson(doc);
+  });
   server.onNotFound(handleNotFound);
   server.begin();
 }

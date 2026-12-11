@@ -15,6 +15,7 @@
 #include "display.h"
 #include "flights.h"
 #include "ground.h"
+#include "ota.h"
 #include "history.h"
 #include "logos.h"
 #include "net.h"
@@ -260,6 +261,7 @@ void setup() {
   pinMode(PIN_RESET_BUTTON, PIN_RESET_BUTTON_MODE);
 
   settingsLoad();
+  otaBegin();  // did the last update roll back? and log this boot
   if (!displayBegin()) Serial.println("display: unexpected size, check board.h rotation");
   if (!uiBegin()) {
     while (true) delay(1000);  // nothing useful to do without a framebuffer
@@ -274,6 +276,7 @@ void setup() {
   tzset();
   flightsBegin();
   touchBegin();
+  enableLoopWDT();  // a hung loop() resets the board (and rolls back an unconfirmed update)
 }
 
 void loop() {
@@ -281,6 +284,10 @@ void loop() {
   simPoll();
   netLoop();
   portalLoop();
+  otaLoop(now);
+#ifdef OTA_TEST_HANG  // test builds only: a broken release that hangs before it can confirm
+  if (now > 6000) for (;;) {}
+#endif
 
   bool redraw = false;
   bool wasNotable = haveSnap && snap.count && snap.flights[0].notable != Notable::None;
@@ -341,7 +348,14 @@ void loop() {
   // UI_FPS, pushing only the panel. The setup screen doesn't animate, and
   // nothing moves during quiet hours.
   NetInfo n = netInfo();
-  if (overlay != Overlay::None) {
+  OtaStatus ota = otaStatus();
+  static uint32_t otaShownMs;
+  if (ota.phase == OtaPhase::Downloading || ota.phase == OtaPhase::Rebooting) {
+    if (now - otaShownMs > 400) {  // the flight screen waits; progress a few times a second
+      otaShownMs = now;
+      uiRenderUpdating(ota.version, ota.pct, st);
+    }
+  } else if (overlay != Overlay::None) {
     // the hold screen / settings QR is up; the flight screen waits underneath
   } else if (n.mode == NetMode::Setup) {
     if (redraw) uiRenderSetup(n, st);

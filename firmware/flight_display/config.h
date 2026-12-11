@@ -1,7 +1,17 @@
 // Behaviour knobs that aren't secret and aren't board-specific.
 #pragma once
 
+#ifndef FW_VERSION  // release.sh and test builds can override it
 #define FW_VERSION "0.3.0"
+#endif
+
+// ---- OTA (ota.cpp, docs/ota_proposal.md)
+#define OTA_MANIFEST_URL "https://github.com/hawthorne-ben/flight-display/releases/latest/download/manifest.json"
+#define OTA_FIRST_CHECK_MS (10UL * 60 * 1000)      // first check this long after boot
+#define OTA_CHECK_HOUR 3                            // then nightly at 03:00 local, plus up to 30 min
+#define OTA_CONFIRM_AFTER_MS (30UL * 1000)          // loop() must run this long (and data arrive) to confirm
+#define OTA_CONFIRM_DEADLINE_MS (3UL * 60 * 1000)   // a new image unconfirmed this long rolls back
+#define OTA_REJECT_DAYS 7                           // a version that rolled back is skipped this long
 #define HOSTNAME "flightdisplay"  // -> http://flightdisplay.local
 
 // First-boot defaults when NVS is empty and there's no secrets.h: downtown Seattle.

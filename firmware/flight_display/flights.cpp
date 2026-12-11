@@ -1,4 +1,5 @@
 #include "flights.h"
+#include "ota.h"
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
@@ -722,6 +723,7 @@ static uint32_t pollOnce() {
   }
 
   if (code == 200) {
+    otaConfirmIfPending();  // a new image has reached real flight data
     failStreak = 0;
     lastOkMs = millis();
     enrich(seenNow, seenCount, false);  // cached details for everything, so the pick can use them
@@ -802,6 +804,8 @@ static void fetchTask(void*) {
     heartbeatMs = millis();
     pollWeather();
     heartbeatMs = millis();
+    otaPoll();  // between polls: the only TLS session open is this one
+    heartbeatMs = millis();
 #if !SKY_SCENE  // the sky scene draws no ground: nothing to download or prefetch
     groundDownloadStep();  // a few satellite tiles at a time until home is covered
 #endif
@@ -809,6 +813,8 @@ static void fetchTask(void*) {
     while (millis() - start < wait) {  // in steps, so the heartbeat shows we're alive while backing off
 #if SKY_SCENE
       vTaskDelay(pdMS_TO_TICKS(250));
+      otaPoll();  // a check asked for from the settings page
+      heartbeatMs = millis();
       if (false) {
 #else
       // Downloading the ground for a new home: keep at it between polls.

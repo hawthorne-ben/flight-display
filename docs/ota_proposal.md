@@ -52,7 +52,7 @@ There is no local upload endpoint. A form on the settings page would let anyone 
 
 ### Confirmation
 
-The new image is confirmed (`esp_ota_mark_app_valid_cancel_rollback()`) only after the display is up, `loop()` is running, Wi-Fi is online, and the first flight poll has returned 200.
+The new image is confirmed (`esp_ota_mark_app_valid_cancel_rollback()`) from `loop()` itself, once the first flight poll has returned 200 and `loop()` has kept running for 30 s (`OTA_CONFIRM_AFTER_MS`). Testing showed why it can't be the flight task's call: that task reached real data while a hung `loop()` was still waiting on the watchdog, confirmed the broken image, and left the board boot-looping on it.
 
 Until then, anything that resets the board (a crash, the loop or IDLE watchdog, `TASK_STALL_MS`, `RESTART_AFTER_FAIL_MS`) reboots it while the image is still pending, and the bootloader goes back to the previous slot. A 3-minute deadline covers the rest: if the board has Wi-Fi credentials and the image still isn't confirmed 3 minutes after boot, it calls `esp_ota_mark_app_invalid_rollback_and_reboot()`.
 
@@ -77,10 +77,14 @@ For bench tests a serial command (`ota url <manifest url>`) points the check at 
 
 ## Test Checklist (Before Dec 25)
 
-- [ ] First boot of an OTA slot reports `PENDING_VERIFY`, and the image is confirmed after the first good poll.
-- [ ] A valid update from a local manifest installs, reboots and confirms.
-- [ ] A manifest with a wrong `sha256` aborts with no disruption.
-- [ ] A deliberately broken image (hung `loop()`) rolls back, and the next check skips that version.
-- [ ] The panel doesn't tear during `esp_ota_write()`.
-- [ ] Wi-Fi credentials, location, preferences and the "seen" tables survive an upgrade and a rollback.
-- [ ] A real GitHub release installs from the stable manifest URL.
+Run on board 1, 2026-12-11, against a local server (`tools/release.sh --base-url`, serial `ota url`):
+
+- [x] First boot of an OTA slot reports `PENDING_VERIFY`, and the image is confirmed after the first good poll.
+- [x] A valid update from a local manifest installs (1.9 MB in about 14 s), reboots and confirms.
+- [x] A manifest with a wrong `sha256` aborts with no disruption.
+- [x] A deliberately broken image (`-DOTA_TEST_HANG`: `loop()` hangs at 6 s) hits the loop watchdog, rolls back, and the next check skips that version.
+- [x] An image that never sees flight data (`-DOTA_TEST_NODATA`) rolls back at the 3-minute deadline.
+- [x] Wi-Fi, location and preferences survive upgrades and rollbacks (the board reconnects and polls straight away).
+- [x] Over TLS: the GitHub manifest URL answers (404 with no releases yet), and a GitHub redirect is followed with the CA bundle.
+- [ ] The panel doesn't tear during `esp_ota_write()` (needs eyes on the screen).
+- [ ] A real GitHub release installs from the stable manifest URL (needs a published release).

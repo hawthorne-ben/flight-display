@@ -1667,6 +1667,21 @@ void uiRenderSettingsLink(const NetInfo& n, const UiStatus& st) {
   displayPush(c->getBuffer());
 }
 
+void uiRenderUpdating(const char* version, uint8_t pct, const UiStatus& st) {
+  if (!c || !c->getBuffer()) return;
+  beginFrame(st, 0, 0, SCREEN_W, SCREEN_H);
+  c->fillScreen(BG);
+  drawCenteredIn(0, SCREEN_W, U(120), &SerifSemi36, TEXT, pct >= 100 ? "Restarting" : "Updating");
+  char detail[48];
+  snprintf(detail, sizeof detail, "Version %s " AA_DOT " %u%%", version, (unsigned)pct);
+  drawCenteredIn(0, SCREEN_W, U(156), &SerifReg18, MUTED, detail);
+  constexpr int16_t x0 = SX + U(60), x1 = SCREEN_W - SX - U(60), y = U(210);
+  c->fillRect(x0, y - U(1), x1 - x0, U(3), DIVIDER);
+  c->fillRect(x0, y - U(1), (int16_t)((x1 - x0) * (pct > 100 ? 100 : pct) / 100), U(3), ACCENT);
+  tintRect(0, 0, SCREEN_W, SCREEN_H);
+  displayPush(c->getBuffer());
+}
+
 void uiRenderHold(uint32_t heldMs, const UiStatus& st) {
   if (!c || !c->getBuffer()) return;
   beginFrame(st, 0, 0, SCREEN_W, SCREEN_H);

@@ -58,4 +58,6 @@ void uiRenderSettingsLink(const NetInfo& n, const UiStatus& st);
 // While the button is held: what letting go now will do, and progress toward
 // setup and factory reset.
 void uiRenderHold(uint32_t heldMs, const UiStatus& st);
+// Installing an update: version and progress.
+void uiRenderUpdating(const char* version, uint8_t pct, const UiStatus& st);
 

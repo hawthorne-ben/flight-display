@@ -1,4 +1,5 @@
 #include "sim.h"
+#include "ota.h"
 
 #include <Arduino.h>
 #include <math.h>
@@ -145,6 +146,10 @@ bool word(const char*& p, const char* w) {
 void command(char* line) {
   const char* p = line;
   while (*p == ' ') p++;
+  if (word(p, "ota")) {
+    otaCommand(p);
+    return;
+  }
   if (!word(p, "sim")) {
     if (*p) Serial.println("type 'sim help' for the debug commands");
     return;
