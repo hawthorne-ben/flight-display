@@ -4,7 +4,13 @@
 # ///
 """Pour mold for casting the test faceplate (make_faceplate_test.py) in Jesmonite.
 
-    uv run hardware/make_faceplate_mold.py   # writes hardware/model/faceplate_mold.{stl,3mf,png}
+    uv run hardware/make_faceplate_mold.py          # 2/3 size: hardware/model/faceplate_mold_67pct.{stl,3mf,png}
+    uv run hardware/make_faceplate_mold.py --scale=1   # the real plate: faceplate_mold_100pct.*
+    uv run hardware/make_faceplate_mold.py --test   # the 2 in test piece: faceplate_mold.{stl,3mf,png}
+
+Two-thirds size by default (--scale=1 for the real 150 x 100 mm plate). The mold is deliberately thin
+(WALL, FLOOR) and the window island is a hollow tube (ISLAND_WALL), open top and
+bottom, so the whole thing flexes and peels off the casting.
 
 The plate is cast face down: the mold floor forms the front (the window chamfer and
 the rounded front edge), and the open top levels under gravity into the flat back.
@@ -36,9 +42,24 @@ import trimesh
 
 OUT = Path(__file__).parent / "model"
 
-FLOOR = 1.0       # under the cavity
-EXCESS = 5.0      # wall above the fill line
-WALL = 2.0        # side walls
+import sys
+
+TEST = "--test" in sys.argv
+# Plate scale for the flexible mold: 1.0 is the real 150 x 100 mm plate.
+SIZE = float(next((x.split("=")[1] for x in sys.argv if x.startswith("--scale=")), "0.67"))
+if not TEST:
+    fp.PLATE_W, fp.PLATE_H = fp.FULL_W * SIZE, fp.FULL_H * SIZE
+    fp.WIN_W, fp.WIN_H = fp.FULL_WIN_W * SIZE, fp.FULL_WIN_H * SIZE
+    fp.WIN_CY = fp.PLATE_H / 2 - fp.FULL_WIN_TOP * SIZE - fp.WIN_H / 2
+NAME = "faceplate_mold" if TEST else f"faceplate_mold_{round(SIZE * 100)}pct"
+
+# Flexible mold: as thin as a 0.4 mm nozzle prints reliably. Two perimeters for
+# walls, three 0.2 mm layers for the floor, and barely any rim above the fill
+# line (a tall rim stiffens the top edge). The rim itself is the fill reference.
+FLOOR = 1.0 if TEST else 0.6   # under the cavity
+EXCESS = 5.0 if TEST else 1.0  # wall above the fill line
+WALL = 2.0 if TEST else 0.8    # side walls
+ISLAND_WALL = None if TEST else 0.8  # window island as a tube this thick (None: solid)
 MARK_W, MARK_D = 0.6, 0.4  # fill-line groove on the outside walls
 DRAFT = 2.0       # degrees, on the cavity walls and the window island
 
@@ -84,7 +105,17 @@ def build():
     box = fp.slab(outer_w, outer_h, outer_r, -FLOOR, top)
     mark = (fp.slab(outer_w + 2, outer_h + 2, outer_r + 1, THICK - MARK_W / 2, THICK + MARK_W / 2)
             - fp.slab(outer_w - 2 * MARK_D, outer_h - 2 * MARK_D, outer_r - MARK_D, THICK - 1, THICK + 1))
-    mold = box - (cavity - island) - mark
+    mold = box - (cavity - island) - (mark if TEST else fp.Manifold())
+    if ISLAND_WALL:  # hollow the island right through, floor included, so it squeezes in
+        # The island's own shape, inset by its wall all the way up, chamfer included.
+        t, C, w = tan(radians(DRAFT)), fp.CHAMFER, ISLAND_WALL
+        r = max(fp.WIN_R - w, 0.3)
+        shrink = (top + 3 - C) * t
+        neck = fp.slab(fp.WIN_W - 2 * w, fp.WIN_H - 2 * w, r, C - 0.01, C)
+        base = fp.slab(fp.WIN_W + 2 * C - 2 * w, fp.WIN_H + 2 * C - 2 * w, r + C, -FLOOR - 1, 0.01)
+        bore = (fp.Manifold.batch_hull([base, neck]) + fp.Manifold.batch_hull(
+            [neck, fp.slab(fp.WIN_W - 2 * shrink - 2 * w, fp.WIN_H - 2 * shrink - 2 * w, r, top + 3 - 0.01, top + 3)]))
+        mold = mold - bore.translate([0, -fp.WIN_CY, 0])
     return mold.translate([0, 0, FLOOR])  # floor on the bed
 
 
@@ -95,12 +126,12 @@ def save(m):
     remap = np.arange(len(verts))
     remap[np.array(mesh.merge_from_vert, dtype=int)] = np.array(mesh.merge_to_vert, dtype=int)
     tm = trimesh.Trimesh(vertices=verts, faces=remap[np.array(mesh.tri_verts)], process=True)
-    tm.export(OUT / "faceplate_mold.stl")
-    tm.export(OUT / "faceplate_mold.3mf")
+    tm.export(OUT / f"{NAME}.stl")
+    tm.export(OUT / f"{NAME}.3mf")
     lo, hi = tm.bounds
     cavity, island = cavity_and_island()
     pour = ((cavity - island) ^ fp.slab(1000, 1000, 1, -1, THICK)).volume() / 1000
-    print(f"faceplate_mold: {hi[0]-lo[0]:.1f} x {hi[1]-lo[1]:.1f} x {hi[2]-lo[2]:.1f} mm, "
+    print(f"{NAME}: {hi[0]-lo[0]:.1f} x {hi[1]-lo[1]:.1f} x {hi[2]-lo[2]:.1f} mm, "
           f"fill line {FLOOR + THICK:.1f} mm above the bed, pour {pour:.1f} ml to the line, "
           f"{tm.volume/1000:.1f} cm3 of plastic, watertight={tm.is_watertight}")
     return tm
@@ -126,7 +157,7 @@ def render(tm):
         ax.grid(alpha=0.3)
         ax.set_ylabel("mm")
     fig.tight_layout()
-    fig.savefig(OUT / "faceplate_mold.png")
+    fig.savefig(OUT / f"{NAME}.png")
 
 
 if __name__ == "__main__":
