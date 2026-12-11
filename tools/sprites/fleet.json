@@ -516,7 +516,7 @@
    "icao": "DAL",
    "iata": "DL",
    "airline": "Delta Air Lines",
-   "description": "Tail fin is solid dark navy blue with a large, faceted two-tone red widget emblem cropped along the upper leading edge; fuselage is white with a sweeping dark blue underside and no cheatline; titles feature a small red widget followed by bold dark blue capital \u201cDELTA\u201d above the forward windows; engine nacelles and winglets are dark blue; large white \u201cDELTA\u201d lettering marks the belly"
+   "description": "Tail fin is solid dark navy blue with a large, faceted two-tone red widget emblem cropped along the upper leading edge; fuselage is white with a sweeping dark blue underside and no cheatline; titles feature a small red widget followed by bold dark blue capital “DELTA” above the forward windows; engine nacelles and winglets are dark blue; large white “DELTA” lettering marks the belly"
   },
   {
    "type": "E175",
@@ -572,7 +572,7 @@
    "icao": "SWA",
    "iata": "WN",
    "airline": "Southwest Airlines",
-   "description": "Tail fin features diagonal bands of blue, red, and yellow separated by silver pinstripes, with no emblem; fuselage is solid deep blue with no cheatline; titles display large white \u201cSouthwest\u201d across the forward fuselage; engine nacelles are deep blue; belly distinctively features a large tricolor striped heart emblem visible from below"
+   "description": "Tail fin features diagonal bands of blue, red, and yellow separated by silver pinstripes, with no emblem; fuselage is solid deep blue with no cheatline; titles display large white “Southwest” across the forward fuselage; engine nacelles are deep blue; belly distinctively features a large tricolor striped heart emblem visible from below"
   },
   {
    "type": "A320",
@@ -628,28 +628,28 @@
    "icao": "WJA",
    "iata": "WS",
    "airline": "WestJet",
-   "description": "Tail fin is dark navy featuring an oversized stylized geometric maple leaf in teal, blue, and white spanning the fin; fuselage is white with no cheatline, accented by sweeping navy and teal stripes around the aft belly; forward titles read \u201cWESTJET\u201d in dark navy above the windows beside a small maple leaf logo; engine nacelles are plain white; split-scimitar winglets are finished in teal and navy"
+   "description": "Tail fin is dark navy featuring an oversized stylized geometric maple leaf in teal, blue, and white spanning the fin; fuselage is white with no cheatline, accented by sweeping navy and teal stripes around the aft belly; forward titles read “WESTJET” in dark navy above the windows beside a small maple leaf logo; engine nacelles are plain white; split-scimitar winglets are finished in teal and navy"
   },
   {
    "type": "DH8D",
    "icao": "WJA",
    "iata": "WS",
    "airline": "WestJet",
-   "description": "Dark navy blue tail fin featuring a large stylized geometric maple leaf in teal and cyan angled forward; all-white fuselage with a plain white belly and no cheatline; the tail's navy blue extends diagonally onto the lower aft fuselage; bold navy blue \u201cWESTJET\u201d titles along the forward upper fuselage; all-white engine nacelles; small Canadian flag beside the titles"
+   "description": "Dark navy blue tail fin featuring a large stylized geometric maple leaf in teal and cyan angled forward; all-white fuselage with a plain white belly and no cheatline; the tail's navy blue extends diagonally onto the lower aft fuselage; bold navy blue “WESTJET” titles along the forward upper fuselage; all-white engine nacelles; small Canadian flag beside the titles"
   },
   {
    "type": "E175",
    "icao": "POE",
    "iata": "PD",
    "airline": "Porter Airlines",
-   "description": "Tail fin is dark navy blue covered entirely in a repeating diagonal pattern of the lowercase word \u201cporter\u201d in white; fuselage is solid white with no cheatline or belly colour; titles read lowercase \u201cporter\u201d in dark navy blue, placed forward above the passenger windows; engine nacelles are solid white; wingtips are navy blue matching the tail's repeating text pattern, with a small Canadian flag aft"
+   "description": "Tail fin is dark navy blue covered entirely in a repeating diagonal pattern of the lowercase word “porter” in white; fuselage is solid white with no cheatline or belly colour; titles read lowercase “porter” in dark navy blue, placed forward above the passenger windows; engine nacelles are solid white; wingtips are navy blue matching the tail's repeating text pattern, with a small Canadian flag aft"
   },
   {
    "type": "A320",
    "icao": "TSC",
    "iata": "TS",
    "airline": "Air Transat",
-   "description": "Tail fin is light blue fading to navy at the base, bearing a large centered white star inside a curved ring; fuselage is white with a sweeping silver band separating a gradient-blue aft section and navy belly; dark blue \u201cAir Transat\u201d titles sit above the forward windows; engine nacelles are solid white; blue winglets feature a small white star"
+   "description": "Tail fin is light blue fading to navy at the base, bearing a large centered white star inside a curved ring; fuselage is white with a sweeping silver band separating a gradient-blue aft section and navy belly; dark blue “Air Transat” titles sit above the forward windows; engine nacelles are solid white; blue winglets feature a small white star"
   },
   {
    "type": "B738",
@@ -663,7 +663,7 @@
    "icao": "AMX",
    "iata": "AM",
    "airline": "Aeromexico",
-   "description": "Tail fin: dark navy blue sweeping down onto the aft fuselage, bearing a large white redesigned Caballero \u00c1guila emblem centered; Fuselage: clean white body with dark navy lower aft belly trimmed in vibrant magenta-pink strokes, no cheatline; Titles: uppercase \"AEROMEXICO\" in dark navy blue on the forward upper fuselage; Engines: dark navy blue nacelles with pink curved accents; Distinctive: dark navy winglets and Mexican flag by forward door"
+   "description": "Tail fin: dark navy blue sweeping down onto the aft fuselage, bearing a large white redesigned Caballero Águila emblem centered; Fuselage: clean white body with dark navy lower aft belly trimmed in vibrant magenta-pink strokes, no cheatline; Titles: uppercase \"AEROMEXICO\" in dark navy blue on the forward upper fuselage; Engines: dark navy blue nacelles with pink curved accents; Distinctive: dark navy winglets and Mexican flag by forward door"
   },
   {
    "type": "A320",
@@ -691,7 +691,7 @@
    "icao": "VIR",
    "iata": "VS",
    "airline": "Virgin Atlantic",
-   "description": "Tail fin is metallic candy-apple red featuring a large diagonal white Virgin script logo; fuselage is pearlescent white with a metallic aubergine belly and no cheatline; billboard titles read \u201cVirgin Atlantic\u201d in aubergine along the forward-to-mid fuselage; engine nacelles are metallic red with white logos; distinctive features include metallic red raked wingtips and a Flying Lady emblem carrying a Union Jack under the cockpit"
+   "description": "Tail fin is metallic candy-apple red featuring a large diagonal white Virgin script logo; fuselage is pearlescent white with a metallic aubergine belly and no cheatline; billboard titles read “Virgin Atlantic” in aubergine along the forward-to-mid fuselage; engine nacelles are metallic red with white logos; distinctive features include metallic red raked wingtips and a Flying Lady emblem carrying a Union Jack under the cockpit"
   },
   {
    "type": "B748",
@@ -726,14 +726,14 @@
    "icao": "CFG",
    "iata": "DE",
    "airline": "Condor",
-   "description": "Tail fin features broad vertical stripes alternating white and one theme colour (yellow, blue, red, green, or beige) with a small dark-grey circular Condor emblem near the top; fuselage is wrapped in matching vertical stripes without cheatline or contrasting belly; titles display lowercase \u201ccondor\u201d in dark grey on the forward fuselage; engine nacelles are solid white; distinctive vertical stripes also extend to the winglets"
+   "description": "Tail fin features broad vertical stripes alternating white and one theme colour (yellow, blue, red, green, or beige) with a small dark-grey circular Condor emblem near the top; fuselage is wrapped in matching vertical stripes without cheatline or contrasting belly; titles display lowercase “condor” in dark grey on the forward fuselage; engine nacelles are solid white; distinctive vertical stripes also extend to the winglets"
   },
   {
    "type": "A320",
    "icao": "EIN",
    "iata": "EI",
    "airline": "Aer Lingus",
-   "description": "Teal tail fin bearing a large, forward-tilted light-green shamrock centered on the fin; all-white fuselage with a sweeping teal underbelly curving up to the tail; no cheatline; large teal \u201cAer Lingus\u201d titles with a shamrock icon along the forward fuselage above the windows; solid teal engine nacelles; teal wingtips with an interior shamrock and a small shamrock beside the main boarding door"
+   "description": "Teal tail fin bearing a large, forward-tilted light-green shamrock centered on the fin; all-white fuselage with a sweeping teal underbelly curving up to the tail; no cheatline; large teal “Aer Lingus” titles with a shamrock icon along the forward fuselage above the windows; solid teal engine nacelles; teal wingtips with an interior shamrock and a small shamrock beside the main boarding door"
   },
   {
    "type": "B77W",
@@ -747,7 +747,7 @@
    "icao": "UAE",
    "iata": "EK",
    "airline": "Emirates",
-   "description": "Tail fin is entirely covered by a dynamic 3D UAE flag in flowing red, green, white, and black stripes trailing onto the tailcone; fuselage is all-white with no cheatlines and a red belly displaying white \"Emirates\" lettering; bold gold \"Emirates\" titles span the forward fuselage below gold Arabic script; engine nacelles are plain white; raked wingtips are red externally with white Arabic calligraphy"
+   "description": "Tail fin covered by the UAE flag: a vertical red band along the tail's leading edge, with green, white and black horizontal bands streaming back from it; all-white fuselage with no cheatlines; large gold \"Emirates\" English titles on the forward upper fuselage with the gold Arabic script directly ahead of them (closer to the nose); plain white engine nacelles; plain raked wingtips with no winglets"
   },
   {
    "type": "B77W",
@@ -782,7 +782,7 @@
    "icao": "KAL",
    "iata": "KE",
    "airline": "Korean Air",
-   "description": "Tail fin: metallic sky blue with a large, centered monochromatic dark blue Taegeuk emblem; fuselage: metallic sky blue upper half and white belly, separated by a smooth sweeping curve without a cheatline; titles: bold dark blue uppercase \u201cKOREAN\u201d on the forward upper fuselage; engine nacelles: solid white; distinctive: minimalist two-tone styling completely eliminating the classic red accents and silver stripe"
+   "description": "Tail fin: metallic sky blue with a large, centered monochromatic dark blue Taegeuk emblem; fuselage: metallic sky blue upper half and white belly, separated by a smooth sweeping curve without a cheatline; titles: bold dark blue uppercase “KOREAN” on the forward upper fuselage; engine nacelles: solid white; distinctive: minimalist two-tone styling completely eliminating the classic red accents and silver stripe"
   },
   {
    "type": "A359",
@@ -796,14 +796,14 @@
    "icao": "EVA",
    "iata": "BR",
    "airline": "EVA Air",
-   "description": "Tail fin is dark green with a large orange Evergreen compass-rose globe emblem near the top; fuselage has a white upper section and a dark green belly sweeping upward toward the tail; a dynamic curved orange cheatline separates the white and green; titles display dark green \"EVA AIR\" along the forward upper fuselage; engine nacelles are white; raked wingtips are dark green"
+   "description": "Dark green tail fin with an orange globe emblem (an orange circle with curved latitude lines, drawn directly on the green, no white disc behind it); white upper fuselage and a dark green belly sweeping up toward the tail; a thin curved orange cheatline between the white and green; dark green \"EVA AIR\" titles on the forward upper fuselage; white engine nacelles; plain raked wingtips with no winglets"
   },
   {
    "type": "A359",
    "icao": "CAL",
    "iata": "CI",
    "airline": "China Airlines",
-   "description": "Tail fin features a soft lavender-blue gradient fading to white at the base, bearing a large centered pink plum blossom; fuselage is pearlescent white with a light-grey belly and sweeping blue-and-purple brushstrokes under the nose; dark blue \u201cCHINA AIRLINES\u201d titles and red Chinese calligraphy sit along the forward fuselage; engine nacelles are solid white; distinctive black cockpit \u201craccoon mask\u201d and blue winglets"
+   "description": "Tail fin features a soft lavender-blue gradient fading to white at the base, bearing a large centered pink plum blossom; fuselage is pearlescent white with a light-grey belly and sweeping blue-and-purple brushstrokes under the nose; dark blue “CHINA AIRLINES” titles and red Chinese calligraphy sit along the forward fuselage; engine nacelles are solid white; distinctive black cockpit “raccoon mask” and blue winglets"
   },
   {
    "type": "A359",
@@ -817,14 +817,14 @@
    "icao": "SJX",
    "iata": "JX",
    "airline": "Starlux Airlines",
-   "description": "Tail fin is obsidian grey featuring a large gold compass-star emblem centered near the top; fuselage has a white upper section and pebble-grey belly, separated by sweeping earthy-gold and dark cheatlines rising aft; forward titles display \u201cSTARLUX\u201d in bold dark grey above the window line; engine nacelles are pebble grey; distinctive black cockpit raccoon-mask and gold-and-grey wingtips complete the scheme"
+   "description": "Tail fin is obsidian grey featuring a large gold compass-star emblem centered near the top; fuselage has a white upper section and pebble-grey belly, separated by sweeping earthy-gold and dark cheatlines rising aft; forward titles display “STARLUX” in bold dark grey above the window line; engine nacelles are pebble grey; distinctive black cockpit raccoon-mask and gold-and-grey wingtips complete the scheme"
   },
   {
    "type": "B789",
    "icao": "CHH",
    "iata": "HU",
    "airline": "Hainan Airlines",
-   "description": "Red tail fin featuring a large golden-yellow emblem (stylized roc wings encircling a pearl) centered on both sides; all-white fuselage and belly with flowing red and yellow ribbon stripes sweeping up the aft body into the tail; red titles reading \u201c\u6d77\u5357\u822a\u7a7a\u201d and \u201cHAINAN AIRLINES\u201d along the upper forward fuselage; solid white engine nacelles; distinctive dynamic red-and-gold ribbon flourish and white raked wingtips"
+   "description": "Red tail fin with a large golden-yellow Hainan emblem (stylized roc wings curving around a pearl) centred on it; plain all-white fuselage and belly with no stripes or ribbons; red Chinese titles \"海南航空\" and red \"HAINAN AIRLINES\" along the upper forward fuselage; plain white engine nacelles; plain white raked wingtips with no winglets"
   },
   {
    "type": "B77W",

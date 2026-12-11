@@ -3,29 +3,17 @@
 Board 1 (ES3C43P) runs everything below. Board 2 is still on an old build.
 None of it is committed yet.
 
-## Liveries: 57 of 60 done
+## Liveries: done
 
-Installed on board 1's SD card: 57 validated liveries, the house livery and all 11
-white airframes (A380 added today), 68 sprites in all.
+All 60 planned liveries are validated and on board 1's SD card (71 sprites with the
+house livery and the 11 white airframes). The Q400 white master's T-tail is still a bit big.
 
-Still failing after 6 tries each (Hainan 4); they show the house livery for now:
+## OTA
 
-| Livery | What keeps going wrong |
-|---|---|
-| `B77W_UAE` Emirates 777 | invents blended winglets (the 777-300ER has raked tips); flag on the tail laid out wrong; Arabic titles placed aft of the English ones |
-| `B77W_EVA` EVA 777 | blended winglets again; the tail globe drawn inside a white circle |
-| `B789_CHH` Hainan 787 | abstract swirl instead of the roc-and-pearl tail emblem; winglets; invented red and yellow ribbons |
-
-Winglets are the common thread on the widebodies. Ideas for tomorrow:
-- Say "raked wingtips, no winglets" in the airframe's geometry text for B77W and
-  B789 in `tools/sprites/fleet.json`, and check the white masters don't already
-  hint at winglets (the paint step copies the master).
-- Tighten those three descriptions with what the check reported (above).
-- Re-roll one at a time and look at the image before re-checking:
-  `generate.py --force liveries --only <KEY>`, then `generate.py --force check --only <KEY>`,
-  then `build.py --install` and `tools/fs/flash.sh s3 <port>`.
-
-Also worth a re-roll at some point: the Q400 white master's T-tail came out too big.
+Built and tested on board 1 against a local server (docs/ota_proposal.md has the checklist).
+Still to do: publish a real release (`tools/release.sh X.Y.Z --publish`, after bumping
+FW_VERSION and pushing) to test the GitHub path, and watch the screen during an install
+for tearing.
 
 ## Before shipping
 
