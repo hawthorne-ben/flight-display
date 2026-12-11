@@ -6,6 +6,7 @@
 #include "display.h"
 #include "logos.h"
 #include "settings.h"
+#include "scene.h"
 #include "ui.h"
 #include "planes.h"
 #include <math.h>
@@ -24,6 +25,7 @@ static const char* outName;
 bool displayBegin() { return true; }
 void displaySetBrightness(uint8_t) {}
 uint16_t* displayDrawBuffer(int16_t, int16_t, int16_t, int16_t) { return nullptr; }
+const uint16_t* displayShownBuffer() { return nullptr; }
 void displayPush(uint16_t* px);
 // The UI pushes every frame as a rectangle; a whole-screen one is a sample.
 void displayPushRect(const uint16_t* px, int16_t x, int16_t y, int16_t w, int16_t h) {
@@ -174,6 +176,7 @@ int main(int argc, char** argv) {
   }
   uiBegin();
   logosBegin();
+  sceneBegin();
   UiStatus st{};
   st.wifi = true;
   st.timeValid = true;
@@ -230,6 +233,11 @@ int main(int argc, char** argv) {
     UiStatus partly = clear;
     partly.cloudCover = 45;
     render("11c_nothing_nearby_partly", e, partly);
+    static Snapshot missed = one({"SWA1289", "N8722L", "B38M", "Boeing 737 MAX 8", 7400, 0, 250, 2.6f, 95, 300,
+                                  "Southwest Airlines", "SEA", "Seattle", "OAK", "Oakland"}, 0);
+    UiStatus jm = clear;
+    jm.justMissed = &missed.flights[0];
+    render("11d_nothing_nearby_just_missed", e, jm);
   }
   {
     Snapshot s = one({"ASA331", "N915AK", "B39M", "Boeing 737 MAX 9", 4200, -900, 182, 1.8f, 305, 162,
@@ -239,6 +247,38 @@ int main(int argc, char** argv) {
     stale.nowMs = 200000;
     outName = "12_stale_data.ppm";
     uiRender(&s, stale, true);
+  }
+  {
+    // Touch history: a flight from earlier, under that evening's sky.
+    Snapshot s = one({"DLH490", "D-ABYT", "B748", "Boeing 747-830", 8200, 1600, 290, 3.4f, 330, 300,
+                      "Lufthansa", "SEA", "Seattle", "FRA", "Frankfurt"}, 0);
+    UiStatus past = st;
+    past.history = true;
+    past.gearAlpha = 255;
+    past.sunElevDeg = 3;
+    past.now.tm_hour = 17;
+    past.now.tm_min = 12;
+    outName = "61_history_lufthansa.ppm";
+    uiRender(&s, past, true);
+  }
+  {
+    // Tap the plane: frames of it flying off and coming back.
+    Snapshot s = one({"DLH490", "D-ABYT", "B748", "Boeing 747-830", 8200, 1600, 290, 3.4f, 330, 300,
+                      "Lufthansa", "SEA", "Seattle", "FRA", "Frankfurt"}, 0);
+    UiStatus f = st;
+    const uint32_t t0 = 500000;
+    f.nowMs = t0;
+    outName = "fly_00.ppm";
+    uiRender(&s, f, true);
+    uiPlaneTap(166, 240, t0);
+    const uint32_t at[] = {300, 600, 850, 1050, 1200, 1290, 1400, 6400, 6900, 7400, 7900, 8300};
+    static char name[32];
+    for (int i = 0; i < 12; i++) {
+      f.nowMs = t0 + at[i];
+      snprintf(name, sizeof name, "fly_%02d.ppm", i + 1);
+      outName = name;
+      uiRender(&s, f, false);
+    }
   }
   NetInfo n{};
   n.mode = NetMode::Setup;
@@ -487,6 +527,7 @@ int main(int argc, char** argv) {
 static void animate() {
   uiBegin();
   logosBegin();
+  sceneBegin();
   Snapshot fl = one({"ASA331", "N915AK", "B39M", "Boeing 737 MAX 9", 4200, -900, 182, 1.8f, 305, 162,
                      "Alaska Airlines", "LAX", "Los Angeles", "SEA", "Seattle"}, 2);
   Snapshot empty{};

@@ -15,6 +15,17 @@
 #define DEFAULT_TZ "PST8PDT,M3.2.0,M11.1.0"
 
 // Wi-Fi recovery
+#ifndef SKY_SCENE
+#define SKY_SCENE 1              // sky panel: 1 = above the clouds (scene.h), 0 = the ground below (clouds.h, ground.h)
+#endif
+// Sky scene on a wide screen: the scene runs the full width and the text sits on a
+// translucent rounded card over it. The SPI screen can't push full frames that
+// often, so it keeps the separate text column.
+#if SKY_SCENE && defined(BOARD_ES3C43P)
+#define CARD_UI 1
+#else
+#define CARD_UI 0
+#endif
 #define UI_FPS 10                // loading animation; frames are ~panel-only pushes
 #include "board.h"  // may set SKY_STEP_MS
 #ifndef SKY_STEP_MS                // boards that draw faster set their own in board.h
@@ -34,6 +45,8 @@
 
 #define FETCH_INTERVAL_MS 15000  // feed poll period; be polite to the free API
 #define QUIET_FETCH_INTERVAL_MS 60000  // ...and during quiet hours
+// Testing touch history: seed one made-up past flight at the first poll. Set to 0 to ship.
+#define HISTORY_DEMO 1
 #define MAX_FLIGHTS 6            // shown flight + best others, per snapshot
 #define MAX_TRACKED 40           // aircraft considered per poll (closest first)
 #define HOLD_MAX_MS 20000        // longest a new flight waits for its route/type before showing anyway

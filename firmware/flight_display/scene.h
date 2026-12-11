@@ -1,0 +1,42 @@
+// The sky panel, stylised: always above the clouds. A banded sky with the sun
+// or moon and stars, two ranges of distant mountains, and a cloud sea in true
+// perspective that streams back past the plane along its track. The camera is
+// the one the aircraft sprites were drawn from (12 degrees down, the plane
+// heading toward the viewer's lower right), so plane and scenery agree.
+//
+// Only two things vary: the time of day (palette, from the sun's elevation) and
+// how full the cloud sea is, which drifts slowly between partly and fully
+// covered. No weather and no ground.
+//
+// The aircraft is a pre-drawn sprite per type and livery (tools/sprites, on the
+// filesystem in /sprites), drawn at one sprite pixel per 2x2 screen block.
+#pragma once
+#include <stdint.h>
+
+#include "planes.h"
+
+// Load the sprites into memory. Call after logosBegin() (it mounts the filesystem).
+void sceneBegin();
+
+// A dark glass panel over the scene (the text card): x, y, w, h in screen pixels
+// (even), corner radius r, darkened 75% toward bg. w = 0 for none.
+void sceneSetGlass(int16_t x, int16_t y, int16_t w, int16_t h, int16_t r, uint16_t bg);
+// Night tint for the scene as it goes out: green and blue lookup tables (64 and
+// 32 entries), or null for none. Cheaper than tinting the screen afterwards.
+void sceneSetTint(const uint8_t* g, const uint8_t* b);
+
+// The plane moved along its own track, in deck units from where it sits: + toward
+// the camera (flying past, off the lower right), - back toward the horizon. While
+// nonzero sceneDraw leaves the plane out, and sceneDrawFlyer draws it over
+// everything else (the card included), in perspective. 0 = in its place.
+void sceneSetFly(float s);
+// Where the flying plane is, screen pixels, and whether any of it is on screen.
+bool sceneDrawFlyer(uint16_t* fb, int16_t fbW, int16_t fbH);
+
+// Draw the panel into fb (stride fbW), w x h from the top-left, with the plane and
+// the centre of view at column planeX. With a typeCode
+// (may be "") the plane is drawn too: the best sprite for the type and operator
+// (ICAO airline code, may be ""), falling back to the type's white airframe, then
+// to one for its family. speedKt sets how fast the clouds go by (0: a slow drift).
+void sceneDraw(uint16_t* fb, int16_t fbW, int16_t w, int16_t h, int16_t planeX, float sunElevDeg, uint32_t nowMs,
+               float speedKt, const char* typeCode, const char* operatorIcao, PlaneFamily family);

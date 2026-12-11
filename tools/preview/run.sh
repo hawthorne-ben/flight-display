@@ -29,7 +29,7 @@ for f in adler32 crc32 infback inffast inflate inftrees zutil; do
 done
 clang++ -std=c++17 -w $PREVIEW_FLAGS -DARDUINO=10819 -D$BOARD_DEF -DASSET_ROOT="\"$PWD/../../assets/fs/$LOGO\"" -DGROUND_ROOT="\"$PWD/$GROUND\"" \
   -I stub -I "$GFX" -I "$FW" -I "$PNGDEC" -I "$JPEGDEC" \
-  render.cpp "$FW/ui.cpp" "$FW/airlines.cpp" "$FW/planes.cpp" "$FW/logos.cpp" "$FW/clouds.cpp" "$FW/ground.cpp" \
+  render.cpp "$FW/ui.cpp" "$FW/airlines.cpp" "$FW/planes.cpp" "$FW/logos.cpp" "$FW/clouds.cpp" "$FW/ground.cpp" "$FW/scene.cpp" \
   "$PNGDEC/PNGdec.cpp" "$JPEGDEC/JPEGDEC.cpp" \
   "$GFX/Adafruit_GFX.cpp" out/obj/*.o -o out/render
 rm -f out/*.png

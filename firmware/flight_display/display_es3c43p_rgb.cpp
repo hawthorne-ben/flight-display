@@ -21,17 +21,21 @@
 #include "display.h"
 
 static esp_lcd_panel_handle_t panel;
-static uint16_t* fbs[2];
-static int front;           // the buffer being scanned
-static bool swapPending;    // a push asked for a swap; the old front isn't free until the scan ends
+// Three frame buffers: one scanned, one pushed and waiting for the next vsync,
+// one to draw in. A new frame can start the moment the last one is pushed,
+// rather than waiting up to a scan (~26 ms) for the swap.
+static uint16_t* fbs[3];
+static int cur = 0, prev = 1;      // the last buffer pushed, and the one before it
+static uint32_t pushedAt[3];       // scans finished when each buffer was pushed
+static volatile uint32_t scans;    // scans finished so far
 static SemaphoreHandle_t scanDone;
-static int16_t lastX, lastY, lastW, lastH;  // what the last push changed
 static bool lastSet;
 
 // The driver calls this when it has finished reading a frame buffer: after a
 // swap, the old one is free to draw into.
 static bool IRAM_ATTR onScanDone(esp_lcd_panel_handle_t, const esp_lcd_rgb_panel_event_data_t*, void*) {
   BaseType_t woke = pdFALSE;
+  scans++;
   xSemaphoreGiveFromISR(scanDone, &woke);
   return woke == pdTRUE;
 }
@@ -61,7 +65,7 @@ bool displayBegin() {
 #else
   cfg.bits_per_pixel = 16;
 #endif
-  cfg.num_fbs = 2;
+  cfg.num_fbs = 3;
   // DRAM bounce buffers between PSRAM and the LCD DMA, so Wi-Fi and drawing
   // (also PSRAM-heavy) don't starve the panel into drifting.
   cfg.bounce_buffer_size_px = SCREEN_W * 10;  // x2 buffers, internal RAM: 32 KB
@@ -78,46 +82,44 @@ bool displayBegin() {
   esp_err_t err = esp_lcd_new_rgb_panel(&cfg, &panel);
   if (err == ESP_OK) err = esp_lcd_panel_reset(panel);
   if (err == ESP_OK) err = esp_lcd_panel_init(panel);
-  if (err == ESP_OK) err = esp_lcd_rgb_panel_get_frame_buffer(panel, 2, (void**)&fbs[0], (void**)&fbs[1]);
+  if (err == ESP_OK) err = esp_lcd_rgb_panel_get_frame_buffer(panel, 3, (void**)&fbs[0], (void**)&fbs[1], (void**)&fbs[2]);
   scanDone = xSemaphoreCreateBinary();
   esp_lcd_rgb_panel_event_callbacks_t cbs = {};
   cbs.on_frame_buf_complete = onScanDone;
   if (err == ESP_OK) err = esp_lcd_rgb_panel_register_event_callbacks(panel, &cbs, nullptr);
   Serial.printf("display: RGB panel %s, %dx%d, pclk %.1f MHz, 2 frame buffers\n", esp_err_to_name(err), SCREEN_W,
                 SCREEN_H, LCD_PCLK_HZ / 1e6);
-  if (err != ESP_OK || !fbs[0] || !fbs[1]) {
-    fbs[0] = fbs[1] = nullptr;
+  if (err != ESP_OK || !fbs[0] || !fbs[1] || !fbs[2]) {
+    fbs[0] = fbs[1] = fbs[2] = nullptr;
     return false;
   }
-  for (int i = 0; i < 2; i++) memset(fbs[i], 0, SCREEN_W * SCREEN_H * 2);
-  front = 0;
+  for (int i = 0; i < 3; i++) memset(fbs[i], 0, SCREEN_W * SCREEN_H * 2);
+  cur = 0, prev = 1;
   esp_lcd_panel_draw_bitmap(panel, 0, 0, SCREEN_W, SCREEN_H, fbs[0]);
   return true;
 }
 
+static int backIndex() { return 3 - cur - prev; }
+
 uint16_t* displayDrawBuffer(int16_t x, int16_t y, int16_t w, int16_t h) {
-  if (!fbs[1]) return nullptr;
-  if (swapPending) {
-    xSemaphoreTake(scanDone, pdMS_TO_TICKS(100));  // a scan is ~26 ms
-    swapPending = false;
-  }
-  uint16_t* back = fbs[front ^ 1];
-  // Bring the hidden buffer up to date with the last push, unless this frame
-  // repaints all of it anyway (the sky panel, frame after frame).
-  bool covered = lastX >= x && lastY >= y && lastX + lastW <= x + w && lastY + lastH <= y + h;
-  if (lastSet && !covered) {
-    const uint16_t* src = fbs[front];
-    for (int16_t r = lastY; r < lastY + lastH; r++)
-      memcpy(back + (size_t)r * SCREEN_W + lastX, src + (size_t)r * SCREEN_W + lastX, lastW * 2);
-  }
+  if (!fbs[2]) return nullptr;
+  // The back buffer was pushed before `prev`; it's free once the panel has moved
+  // on to `prev`, i.e. a scan has finished since `prev` was pushed.
+  for (int i = 0; i < 4 && scans <= pushedAt[prev]; i++) xSemaphoreTake(scanDone, pdMS_TO_TICKS(30));
+  uint16_t* back = fbs[backIndex()];
+  // A partial frame: start from the last pushed screen (it's two pushes behind).
+  bool full = x <= 0 && y <= 0 && x + w >= SCREEN_W && y + h >= SCREEN_H;
+  if (lastSet && !full) memcpy(back, fbs[cur], (size_t)SCREEN_W * SCREEN_H * 2);
   return back;
 }
+
+const uint16_t* displayShownBuffer() { return lastSet ? fbs[cur] : nullptr; }
 
 void displayPush(uint16_t* pixels) { displayPushRect(pixels, 0, 0, SCREEN_W, SCREEN_H); }
 
 void displayPushRect(const uint16_t* pixels, int16_t x, int16_t y, int16_t w, int16_t h) {
   if (!fbs[1]) return;
-  uint16_t* back = fbs[front ^ 1];
+  uint16_t* back = fbs[backIndex()];
   if (pixels != back) {  // drawn somewhere else: catch up, then copy it in
     back = displayDrawBuffer(x, y, w, h);
     for (int16_t r = 0; r < h; r++)
@@ -126,11 +128,9 @@ void displayPushRect(const uint16_t* pixels, int16_t x, int16_t y, int16_t w, in
   // Write the whole buffer back from the cache (the catch-up copy can be outside
   // this rectangle) and make it the one scanned from the next frame on.
   esp_lcd_panel_draw_bitmap(panel, 0, 0, SCREEN_W, SCREEN_H, back);
-  // Clear a completion from before the swap: the next one is the switch itself.
-  xSemaphoreTake(scanDone, 0);
-  front ^= 1;
-  swapPending = true;
-  lastX = x, lastY = y, lastW = w, lastH = h;
+  const int b = backIndex();
+  pushedAt[b] = scans;
+  prev = cur, cur = b;
   lastSet = true;
 }
 

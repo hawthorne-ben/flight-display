@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "scene.h"
 
 #include <Adafruit_GFX.h>
 #include <ctype.h>
@@ -105,13 +106,27 @@ static constexpr int16_t U(int v) { return (int16_t)(v * UI_SCALE_NUM / UI_SCALE
 static constexpr float UI_K = (float)UI_SCALE_NUM / UI_SCALE_DEN;
 
 static constexpr int16_t MARGIN = U(16);
-static constexpr int16_t RIGHT = SCREEN_W - MARGIN;
 
 // Left panel holds the aircraft over the ground. The text column keeps its
 // 480x320 proportions; any extra width on a wider screen goes to the panel.
 static constexpr int16_t PANEL_W = SCREEN_W - U(480 - 184);
+#if CARD_UI
+// The scene runs the full width; the text sits on a rounded, see-through card at
+// the right, its height fitted to what's on it. The plane flies left of it.
+static constexpr int16_t CARD_MARGIN = 28, CARD_PAD = 20, CARD_W = 430, CARD_R = 20;
+static constexpr int16_t CARD_X = SCREEN_W - CARD_MARGIN - CARD_W;
+static constexpr int16_t CARD_MAX_H = SCREEN_H - 2 * CARD_MARGIN;
+static constexpr int16_t PLANE_X = (CARD_X - 10) / 2;  // centre of the open sky left of the card
+static constexpr int16_t COL_X = CARD_X + CARD_PAD;
+static constexpr int16_t RIGHT = CARD_X + CARD_W - CARD_PAD;
+#else
 static constexpr int16_t COL_X = PANEL_W + U(20);  // right column
+static constexpr int16_t RIGHT = SCREEN_W - MARGIN;
+#endif
 static constexpr int16_t COL_W = RIGHT - COL_X;
+// Vertical shifts for each group of text, from its place in the column layout.
+// Zero for the column; the card packs the groups closer (layoutCard).
+static int16_t dyId, dyRoute, dyType, dyDiv, dyStats, dyClock, dyMsg;
 
 // ---------------------------------------------------------------- text
 
@@ -278,21 +293,20 @@ static void clockText(const struct tm& t, bool clock24, char* out, size_t n, con
 
 // Bottom right of the text column, with a dot to its left when offline (red)
 // or the data is stale (amber).
+#if CARD_UI
+static const AAFont* const CLOCK_FONT = &SerifSemi36;  // centred along the card's bottom row
+#else
+static const AAFont* const CLOCK_FONT = &SerifMed30;   // bottom right of the column
+#endif
 static void drawClock(const Snapshot* s, const UiStatus& st) {
-  constexpr int16_t y = U(302);
-  int16_t x = RIGHT;
-  if (st.timeValid) {
-    char t[8];
-    const char* ampm;
-    clockText(st.now, st.clock24, t, sizeof t, &ampm);
-    if (*ampm) x -= textWidth(&Mono16, ampm) + U(6);
-    x -= textWidth(&SerifMed30, t);
-    int16_t e = drawText(x, y, &SerifMed30, TEXT, t);
-    if (*ampm) drawText(e + U(6), y, &Mono16, MUTED, ampm);
-  } else {
-    x -= textWidth(&SerifMed30, "--:--");
-    drawText(x, y, &SerifMed30, MUTED, "--:--");
-  }
+  const int16_t y = U(302) + dyClock;
+  char t[8] = "--:--";
+  const char* ampm = "";
+  if (st.timeValid) clockText(st.now, st.clock24, t, sizeof t, &ampm);
+  int16_t w = textWidth(CLOCK_FONT, t) + (*ampm ? textWidth(&Mono16, ampm) + U(6) : 0);
+  int16_t x = CARD_UI ? COL_X + (COL_W - w) / 2 : RIGHT - w;
+  int16_t e = drawText(x, y, CLOCK_FONT, st.timeValid ? TEXT : MUTED, t);
+  if (*ampm) drawText(e + U(6), y, &Mono16, MUTED, ampm);
   uint16_t dot = 0;
   if (!st.wifi) dot = BAD;
   else if (s && (!s->ok || st.nowMs - s->updatedMs > STALE_AFTER_MS)) dot = ACCENT;
@@ -689,19 +703,19 @@ static void drawIdentity(const Flight& f, const Brand& b) {
   char num[16];
   flightNumber(displayName(f), num, sizeof num);
   if (b.airline || airlineCallsign(f.callsign)) {
-    drawLogo(COL_X, U(14), f, b);
+    drawLogo(COL_X, U(14) + dyId, f, b);
     int16_t x = COL_X + LOGO_PX + U(12), w = RIGHT - x;
     if (f.route == Lookup::Known && *f.airline) {
-      drawFitted(x, U(34), &SerifSemi22, TEXT, f.airline, w);
-      drawText(x, U(56), &Mono16, b.accent, num);
+      drawFitted(x, U(34) + dyId, &SerifSemi22, TEXT, f.airline, w);
+      drawText(x, U(56) + dyId, &Mono16, b.accent, num);
     } else {  // operator unknown: flight number as the name, tail number under it
-      drawFitted(x, U(34), &SerifSemi22, TEXT, num, w);
-      if (*f.reg) drawText(x, U(56), &Mono16, MUTED, f.reg);
+      drawFitted(x, U(34) + dyId, &SerifSemi22, TEXT, num, w);
+      if (*f.reg) drawText(x, U(56) + dyId, &Mono16, MUTED, f.reg);
     }
   } else {
     // No airline: private or unknown operator. Lead with the tail number.
-    drawFitted(COL_X, U(34), &SerifSemi22, TEXT, *f.callsign || *f.reg ? num : "Unidentified aircraft", COL_W);
-    if (f.route == Lookup::Known && *f.airline) drawFitted(COL_X, U(56), &Mono16, MUTED, f.airline, COL_W);
+    drawFitted(COL_X, U(34) + dyId, &SerifSemi22, TEXT, *f.callsign || *f.reg ? num : "Unidentified aircraft", COL_W);
+    if (f.route == Lookup::Known && *f.airline) drawFitted(COL_X, U(56) + dyId, &Mono16, MUTED, f.airline, COL_W);
   }
 }
 
@@ -723,7 +737,7 @@ static bool drawProgress(const Flight& f, const Brand& b, const UiStatus& st) {
   if (flown + left < 1) return false;
   float p = flown / (flown + left);
 
-  constexpr int16_t y = U(142), lineY = y - U(6);
+  const int16_t y = U(142) + dyRoute, lineY = y - U(6);
   int16_t x0 = drawText(COL_X, y, &Mono16, MUTED, f.origin) + U(8);
   int16_t x1 = RIGHT - textWidth(&Mono16, f.dest) - U(8);
   drawText(x1 + U(8), y, &Mono16, MUTED, f.dest);
@@ -740,7 +754,7 @@ static bool drawProgress(const Flight& f, const Brand& b, const UiStatus& st) {
 
 // Returns true if the progress line was drawn.
 static bool drawRouteBlock(const Flight& f, const Brand& b, const UiStatus& st) {
-  constexpr int16_t y = U(116);
+  const int16_t y = U(116) + dyRoute, y2 = U(142) + dyRoute;
   if (f.route == Lookup::Known && *f.origin && *f.dest) {
     const char* from = *f.originCity ? f.originCity : f.origin;
     const char* to = *f.destCity ? f.destCity : f.dest;
@@ -767,17 +781,17 @@ static bool drawRouteBlock(const Flight& f, const Brand& b, const UiStatus& st) 
     drawFitted(x + gap, y, font, TEXT, to, wTo);
 
     if (drawProgress(f, b, st)) return true;
-    x = drawText(COL_X, U(142), &Mono16, MUTED, f.origin);
-    x = drawArrow(x + U(6), U(142) - U(6), U(16), MUTED, U(5));
-    drawText(x + U(6), U(142), &Mono16, MUTED, f.dest);
+    x = drawText(COL_X, y2, &Mono16, MUTED, f.origin);
+    x = drawArrow(x + U(6), y2 - U(6), U(16), MUTED, U(5));
+    drawText(x + U(6), y2, &Mono16, MUTED, f.dest);
   } else if (f.route != Lookup::Pending) {
     // No route: say what we do know, where it's headed and whether it's
     // climbing, then note the route quietly.
     const char* vert = f.vertRateFpm >= 300 ? ", climbing" : f.vertRateFpm <= -300 ? ", descending" : ", level";
     char line[48];
     snprintf(line, sizeof line, "Heading %s%s", compass(f.trackDeg), vert);
-    drawText(COL_X, U(142), &SerifReg18, TEXT, line);
-    drawText(COL_X, U(166), &Mono12, MUTED, "ROUTE NOT LISTED");
+    drawText(COL_X, y2, &SerifReg18, TEXT, line);
+    drawText(COL_X, U(166) + dyRoute, &Mono12, MUTED, "ROUTE NOT LISTED");
   }  // Pending: leave blank rather than flash "unknown" for a second
   return false;
 }
@@ -844,7 +858,7 @@ static void drawBadge(const Flight& f, const Brand& b) {
   char label[32];
   notableLabel(f, label, sizeof label);
   if (!*label) return;
-  constexpr int16_t y = U(66), h = U(18), padX = U(7);
+  const int16_t y = U(66) + dyId, h = U(18), padX = U(7);
   int16_t w = textWidth(&Mono12, label) + 2 * padX;
   c->fillRoundRect(COL_X, y, w, h, U(4), notableColor(f, b));
   drawText(COL_X + padX, y + (h + Mono12.capHeight) / 2, &Mono12, BG, label);
@@ -892,9 +906,41 @@ static const char* distUnit(uint8_t u) { return u == UNITS_METRIC ? "km" : u == 
 static float speedIn(float kt, uint8_t u) { return u == UNITS_METRIC ? kt * 1.852f : u == UNITS_IMPERIAL ? kt * 1.15078f : kt; }
 static const char* speedUnit(uint8_t u) { return u == UNITS_METRIC ? "km/h" : u == UNITS_IMPERIAL ? "mph" : "kt"; }
 
+#if CARD_UI
+// One line: altitude, speed, then distance and which way, spread across the card.
 static void drawStats(const Flight& f, const Brand& b, uint8_t units) {
   bool metric = units == UNITS_METRIC;
-  constexpr int16_t col2 = COL_X + COL_W / 2, y1 = U(232), y2 = U(260);
+  const int16_t y = U(232) + dyStats;
+  char alt[16], spd[8], dist[8];
+  withCommas(metric ? (int32_t)lroundf(f.altFt * 0.3048f) : f.altFt, alt, sizeof alt);
+  snprintf(spd, sizeof spd, "%d", (int)lroundf(speedIn(f.speedKt, units)));
+  snprintf(dist, sizeof dist, "%.1f", distIn(f.distNm, units));
+  const char* vert = abs(f.vertRateFpm) >= 300 ? (f.vertRateFpm > 0 ? AA_UP : AA_DOWN) : "";
+  const char* dir = compass(f.bearingDeg);
+  int16_t wAlt = textWidth(&Mono16, alt) + U(4) + textWidth(&Mono12, metric ? "m" : "ft") +
+                 (*vert ? U(4) + textWidth(&Mono16, vert) : 0);
+  int16_t wSpd = textWidth(&Mono16, spd) + U(4) + textWidth(&Mono12, speedUnit(units));
+  int16_t wDist = textWidth(&Mono16, dist) + U(4) + textWidth(&Mono12, distUnit(units)) + U(8) +
+                  textWidth(&Mono16, dir) + U(25);
+  int16_t gap = (COL_W - wAlt - wSpd - wDist) / 2;
+  if (gap < U(8)) gap = U(8);
+
+  int16_t x = drawText(COL_X, y, &Mono16, TEXT, alt);
+  x = drawText(x + U(4), y, &Mono12, MUTED, metric ? "m" : "ft");
+  if (*vert) drawText(x + U(4), y, &Mono16, f.vertRateFpm > 0 ? GOOD : b.accent, vert);
+  x = COL_X + wAlt + gap;
+  x = drawText(x, y, &Mono16, TEXT, spd);
+  drawText(x + U(4), y, &Mono12, MUTED, speedUnit(units));
+  x = COL_X + wAlt + gap + wSpd + gap;
+  x = drawText(x, y, &Mono16, TEXT, dist);
+  x = drawText(x + U(4), y, &Mono12, MUTED, distUnit(units));
+  x = drawText(x + U(8), y, &Mono16, TEXT, dir);
+  drawDirArrow(x + U(16), y - U(6), U(18), f.bearingDeg, b.accent);
+}
+#else
+static void drawStats(const Flight& f, const Brand& b, uint8_t units) {
+  bool metric = units == UNITS_METRIC;
+  const int16_t col2 = COL_X + COL_W / 2, y1 = U(232) + dyStats, y2 = U(260) + dyStats;
   char buf[16];
 
   withCommas(metric ? (int32_t)lroundf(f.altFt * 0.3048f) : f.altFt, buf, sizeof buf);
@@ -916,6 +962,7 @@ static void drawStats(const Flight& f, const Brand& b, uint8_t units) {
   x = drawText(x + U(8), y2, &Mono16, TEXT, compass(f.bearingDeg));
   drawDirArrow(x + U(16), y2 - U(6), U(18), f.bearingDeg, b.accent);
 }
+#endif
 
 
 // Loading: a 747, nose up and still, over home while the deck drifts past.
@@ -933,37 +980,37 @@ static void drawLoaderPlane(const UiStatus& st) {
 static constexpr int16_t LOADER_Y = U(140), LOADER_H = U(82);
 // Downloading the ground around a new home: a progress bar and the tile count.
 static void drawGroundLoader(const UiStatus& st) {
-  c->fillRect(COL_X, LOADER_Y, COL_W, LOADER_H, BG);
+  c->fillRect(COL_X, LOADER_Y + dyMsg, COL_W, LOADER_H, BG);
   const char* title = "Downloading the ground";
   int dots = (st.nowMs / 400) % 4;
   char line[40];
   snprintf(line, sizeof line, "%s%.*s", title, dots, "...");
-  drawText(COL_X + (COL_W - textWidth(&SerifSemi22, title)) / 2, U(160), &SerifSemi22, TEXT, line);
+  drawText(COL_X + (COL_W - textWidth(&SerifSemi22, title)) / 2, U(160) + dyMsg, &SerifSemi22, TEXT, line);
   int want = st.groundWant > 0 ? st.groundWant : 1, have = st.groundHave < want ? st.groundHave : want;
   char detail[48];
   snprintf(detail, sizeof detail, "%d of %d map tiles", have, want);
-  drawCenteredIn(COL_X, COL_W, U(188), &SerifReg18, MUTED, detail);
-  int16_t bw = COL_W * 3 / 4, bx = COL_X + (COL_W - bw) / 2, by = U(206), bh = U(6);
+  drawCenteredIn(COL_X, COL_W, U(188) + dyMsg, &SerifReg18, MUTED, detail);
+  int16_t bw = COL_W * 3 / 4, bx = COL_X + (COL_W - bw) / 2, by = U(206) + dyMsg, bh = U(6);
   c->fillRoundRect(bx, by, bw, bh, bh / 2, DIVIDER);
   int16_t fw = (int16_t)((int32_t)bw * have / want);
   if (fw >= bh) c->fillRoundRect(bx, by, fw, bh, bh / 2, ACCENT);
 }
 
 static void drawLoaderText(const UiStatus& st, const char* title, const char* detail) {
-  c->fillRect(COL_X, LOADER_Y, COL_W, LOADER_H, BG);
+  c->fillRect(COL_X, LOADER_Y + dyMsg, COL_W, LOADER_H, BG);
   int dots = (st.nowMs / 400) % 4;
   char line[40];
   snprintf(line, sizeof line, "%s%.*s", title, dots, "...");
   // Centre on the title without dots, so it doesn't shuffle as they grow.
-  drawText(COL_X + (COL_W - textWidth(&SerifSemi22, title)) / 2, U(160), &SerifSemi22, TEXT, line);
+  drawText(COL_X + (COL_W - textWidth(&SerifSemi22, title)) / 2, U(160) + dyMsg, &SerifSemi22, TEXT, line);
   if (detail && *detail) {
     char buf[64];
     fitText(&SerifReg18, detail, COL_W, buf, sizeof buf);
-    drawCenteredIn(COL_X, COL_W, U(188), &SerifReg18, MUTED, buf);
+    drawCenteredIn(COL_X, COL_W, U(188) + dyMsg, &SerifReg18, MUTED, buf);
   }
   int stage = !st.wifi ? 0 : !st.timeValid ? 1 : 2;
   for (int i = 0; i < 3; i++) {
-    int16_t cx = COL_X + COL_W / 2 + (i - 1) * U(16), cy = U(214);
+    int16_t cx = COL_X + COL_W / 2 + (i - 1) * U(16), cy = U(214) + dyMsg;
     if (i < stage) c->fillCircle(cx, cy, U(3), TEXT);
     else if (i == stage) c->fillCircle(cx, cy, (st.nowMs / 300) % 2 ? U(3) : U(2), ACCENT);
     else c->drawCircle(cx, cy, U(3), MUTED);
@@ -971,11 +1018,11 @@ static void drawLoaderText(const UiStatus& st, const char* title, const char* de
 }
 
 static void drawMessage(const char* title, const char* detail) {
-  drawCenteredIn(COL_X, COL_W, U(160), &SerifSemi22, TEXT, title);
+  drawCenteredIn(COL_X, COL_W, U(160) + dyMsg, &SerifSemi22, TEXT, title);
   if (detail && *detail) {
     char buf[64];
     fitText(&SerifReg18, detail, COL_W, buf, sizeof buf);
-    drawCenteredIn(COL_X, COL_W, U(188), &SerifReg18, MUTED, buf);
+    drawCenteredIn(COL_X, COL_W, U(188) + dyMsg, &SerifReg18, MUTED, buf);
   }
 }
 
@@ -996,8 +1043,82 @@ bool uiBegin() {
   return true;
 }
 
+// Tap the plane: it speeds up along its track and flies past the camera, off the
+// lower right and over the card; after a pause it comes back in from the horizon.
+// Live or a past flight alike.
+enum class Fly : uint8_t { Rest, Leaving, Gone, Returning };
+static Fly fly;
+static uint32_t flyT0;
+static bool planeOnScreen;
+static constexpr uint32_t FLY_OUT_MS = 1300, FLY_GONE_MS = 5000, FLY_BACK_MS = 1800;
+
+// Deck units along the track for now: ease in (speeding up) on the way out, ease
+// out (slowing) on the way back.
+static float flyOffset(uint32_t now) {
+  const uint32_t t = now - flyT0;
+  switch (fly) {
+    case Fly::Leaving:
+      if (t < FLY_OUT_MS) {
+        const float u = t / (float)FLY_OUT_MS;
+        return 12.0f * u * u;
+      }
+      fly = Fly::Gone, flyT0 = now;
+      return 12;
+    case Fly::Gone:
+      if (t < FLY_GONE_MS) return 12;
+      fly = Fly::Returning, flyT0 = now;
+      return -24;
+    case Fly::Returning:
+      if (t < FLY_BACK_MS) {
+        const float u = 1 - t / (float)FLY_BACK_MS;
+        return -24.0f * u * u;
+      }
+      fly = Fly::Rest;
+      return 0;
+    default:
+      return 0;
+  }
+}
+
+bool uiPlaneTap(int16_t x, int16_t y, uint32_t nowMs) {
+#if CARD_UI
+  if (fly != Fly::Rest || !planeOnScreen) return false;
+  if (abs(x - PLANE_X) > 150 || abs(y - SCREEN_H / 2) > 90) return false;
+  fly = Fly::Leaving, flyT0 = nowMs;
+  return true;
+#else
+  return false;
+#endif
+}
+
 // Everything in the left panel: ground, clouds, aircraft. Redrawn every frame.
 static void renderPanel(const Snapshot* s, const UiStatus& st) {
+#if SKY_SCENE
+  // Above the clouds (scene.h): the plane as a pre-drawn sprite in its livery.
+  setSky(st);
+  constexpr int16_t sceneW = CARD_UI ? SCREEN_W : PANEL_W;
+#if CARD_UI
+  constexpr int16_t planeX = PLANE_X;
+#else
+  constexpr int16_t planeX = PANEL_W / 2;
+#endif
+  sceneSetFly(CARD_UI ? flyOffset(st.nowMs) : 0);
+  planeOnScreen = s && s->count;
+  if (!s || s->count == 0) {
+    sceneDraw(c->getBuffer(), SCREEN_W, sceneW, SCREEN_H, planeX, sky.sunElevDeg, st.nowMs, 0, s ? nullptr : "B748",
+              "", PlaneFamily::Quad);
+  } else {
+    const Flight& f = s->flights[0];
+    char icao[4] = "";
+    if (airlineCallsign(f.callsign)) strlcpy(icao, f.callsign, sizeof icao);
+    PROF_BEGIN(PROF_AIRCRAFT);
+    sceneDraw(c->getBuffer(), SCREEN_W, sceneW, SCREEN_H, planeX, sky.sunElevDeg, st.nowMs, f.speedKt, f.typeCode,
+              icao, planeType(f.typeCode, f.speedKt).family);
+    PROF_END(PROF_AIRCRAFT);
+  }
+  if (!CARD_UI) tintRect(0, 0, PANEL_W, SCREEN_H);  // the card tints the whole screen at the end
+  return;
+#endif
   if (!s) {
     drawPanel(s, st, 180, 0);  // still: just home and the weather, until the first poll
     drawLoaderPlane(st);
@@ -1013,19 +1134,25 @@ static void renderPanel(const Snapshot* s, const UiStatus& st) {
   }
 }
 
+// Model: the full name from adsbdb, else a plain name for the type code, else the code itself.
+static const char* typeLabel(const Flight& f) {
+  return f.type == Lookup::Known && *f.typeName ? f.typeName
+         : friendlyType(f.typeCode)             ? friendlyType(f.typeCode)
+         : *f.typeCode                          ? f.typeCode
+         : f.speedKt < 150                      ? "Small aircraft"  // same guess as the drawing
+                                                : "";
+}
+
 // The text column. Redrawn only when content changes (full frames).
 static void renderColumn(const Snapshot* s, const UiStatus& st) {
-  c->fillRect(PANEL_W, 0, SCREEN_W - PANEL_W, SCREEN_H, BG);
-  char detail[64];
+  if (!CARD_UI) c->fillRect(PANEL_W, 0, SCREEN_W - PANEL_W, SCREEN_H, BG);
   if (!s) {
     // drawn by the loader every frame
   } else if (s->count == 0) {
     if (!s->ok) {
       drawMessage("Can't reach flight data", s->error);
     } else {
-      snprintf(detail, sizeof detail, "Nothing within %.0f %s", distIn(settingsGet().radiusNm, st.units),
-               distUnit(st.units));
-      drawMessage("Nothing nearby", detail);
+      drawMessage("Nothing nearby", nullptr);
     }
   } else {
     const Flight& f = s->flights[0];
@@ -1033,23 +1160,327 @@ static void renderColumn(const Snapshot* s, const UiStatus& st) {
     drawIdentity(f, b);
     drawBadge(f, b);
     drawRouteBlock(f, b, st);
-    // Model: the full name from adsbdb, else a plain name for the type code, else the code itself.
-    const char* type = f.type == Lookup::Known && *f.typeName ? f.typeName
-                       : friendlyType(f.typeCode)                 ? friendlyType(f.typeCode)
-                       : *f.typeCode                              ? f.typeCode
-                       : f.speedKt < 150                          ? "Small aircraft"  // same guess as the drawing
-                                                                  : "";
+    const char* type = typeLabel(f);
     bool hasRoute = f.route == Lookup::Known && *f.origin && *f.dest;
-    int16_t typeY = U(182), dividerY = U(202);
+    int16_t typeY = U(182) + dyType, dividerY = U(202) + dyDiv;
     // No route (private flights, mostly): the airframe takes the headline slot.
     if (*type && hasRoute) drawFitted(COL_X, typeY, &SerifReg22, TEXT, type, COL_W);
-    else if (*type) drawFitted(COL_X, U(108), &SerifSemi22, TEXT, type, COL_W);
+    else if (*type) drawFitted(COL_X, U(108) + dyRoute, &SerifSemi22, TEXT, type, COL_W);
     c->drawFastHLine(COL_X, dividerY, COL_W, DIVIDER);
     drawStats(f, b, st.units);
   }
   drawClock(s, st);
 }
 
+#if CARD_UI
+// ---------------------------------------------------------------- the card
+
+static uint16_t* cardPx;  // the card's text over BG, as last laid out; BG pixels let the scene through
+static int16_t cardY, cardH;
+
+// One size for every screen, centred. A flight's groups of text stack from the
+// top with tight gaps (each keeps its own internal layout); the clock sits
+// centred along the bottom row; messages and the loader centre in between.
+static constexpr int16_t STATS_TOP = U(220), STATS_BOT = U(236);  // the stats line's extent in the column layout
+static int16_t cardHeight() {
+  return CARD_PAD + (U(84) - U(14)) + 20 + (U(187) - U(98)) + 12 + 16 + (STATS_BOT - STATS_TOP) + 18 +
+         SerifSemi36.capHeight + CARD_PAD;  // the tallest flight: a badge and a route
+}
+
+static void layoutCard(const Snapshot* s, const UiStatus& st) {
+  cardH = cardHeight();
+  cardY = (SCREEN_H - cardH) / 2;
+  const int16_t clockBase = cardY + cardH - CARD_PAD;
+  dyClock = clockBase - U(302);
+  dyId = dyRoute = dyType = dyDiv = dyStats = dyMsg = 0;
+  if (!s || s->count == 0) {
+    // Centre the message's lines in the space above the clock.
+    const int16_t areaTop = cardY + CARD_PAD, areaBot = clockBase - SerifSemi36.capHeight - 16;
+    const int16_t top = U(160) - SerifSemi22.capHeight;
+    const int16_t bot = !s ? U(217) : !s->ok ? U(191) : U(160);  // loader pips / detail line / title alone
+    dyMsg = (areaTop + areaBot) / 2 - (top + bot) / 2;
+    return;
+  }
+  const Flight& f = s->flights[0];
+  int16_t y = cardY + CARD_PAD;
+  dyId = y - U(14);
+  y = U(84) + dyId + 20;  // room for a badge either way, so the details don't jump when one appears
+  dyRoute = y - U(98);  // top of the route line's capitals
+  const bool hasRoute = f.route == Lookup::Known && *f.origin && *f.dest;
+  if (hasRoute) {
+    dyType = U(146) + dyRoute + 14 - U(168);  // under the progress line
+    y = U(187) + dyType;
+  } else if (f.route != Lookup::Pending) {
+    dyType = dyRoute;
+    y = U(170) + dyRoute;  // "ROUTE NOT LISTED"
+  } else {
+    dyType = dyRoute;
+    y = *typeLabel(f) ? U(112) + dyRoute : y - 20;
+  }
+  dyDiv = y + 12 - U(202);
+  dyStats = U(202) + dyDiv + 16 - STATS_TOP;
+}
+
+// The card's text as runs of non-background pixels in cardPx; the background
+// itself is the scene's dark glass (sceneSetGlass), so only these are copied.
+struct CardRun {
+  int16_t x, y, n;
+};
+static CardRun* cardRuns;
+static int cardRunCount;
+static constexpr int MAX_CARD_RUNS = 16384;
+
+static void findCardRuns() {
+  cardRunCount = 0;
+  if (!cardPx || !cardRuns) return;
+  for (int16_t y = 0; y < cardH; y++) {
+    const uint16_t* row = cardPx + y * CARD_W;
+    for (int16_t x = 0; x < CARD_W;) {
+      if (row[x] == BG) {
+        x++;
+        continue;
+      }
+      int16_t x0 = x;
+      while (x < CARD_W && row[x] != BG) x++;
+      if (cardRunCount < MAX_CARD_RUNS) cardRuns[cardRunCount++] = {x0, y, (int16_t)(x - x0)};
+    }
+  }
+}
+
+// The card's text over the scene, tinted like everything else. The tinted copy
+// is made when the text or the tint changes, not every frame.
+static uint16_t* cardTinted;
+static float cardTintFor = -1;
+static void drawCardText(bool rebuilt) {
+  if (!cardTinted) cardTinted = (uint16_t*)malloc(CARD_W * CARD_MAX_H * sizeof(uint16_t));
+  if (!cardTinted) return;
+  if (rebuilt || warmth != cardTintFor) {
+    cardTintFor = warmth;
+    const bool tint = tintReady();
+    for (int i = 0; i < cardRunCount; i++) {
+      const CardRun& r = cardRuns[i];
+      const uint16_t* src = cardPx + r.y * CARD_W + r.x;
+      uint16_t* dst = cardTinted + r.y * CARD_W + r.x;
+      for (int16_t k = 0; k < r.n; k++) dst[k] = tint ? tint565(src[k]) : src[k];
+    }
+  }
+  uint16_t* fb = c->getBuffer();
+  for (int i = 0; i < cardRunCount; i++) {
+    const CardRun& r = cardRuns[i];
+    memcpy(fb + (cardY + r.y) * SCREEN_W + CARD_X + r.x, cardTinted + r.y * CARD_W + r.x, r.n * sizeof(uint16_t));
+  }
+}
+
+// Settings gear, top right of the card, over an opaque disc so a long airline
+// name runs under it rather than through it. Drawn per pixel so it can fade.
+static constexpr int16_t GEAR_R = 22;  // disc radius
+static int16_t gearCx, gearCy;
+static bool gearUp;
+
+static void drawGear(uint8_t alpha) {
+  gearUp = alpha > 0;
+  if (!gearUp) return;
+  gearCx = CARD_X + CARD_W - 14 - GEAR_R;
+  gearCy = cardY + 14 + GEAR_R;
+  const uint16_t disc = tint565(BG), ring = tint565(DIVIDER), ink = tint565(MUTED);
+  uint16_t* fb = c->getBuffer();
+  for (int16_t y = -GEAR_R - 1; y <= GEAR_R + 1; y++)
+    for (int16_t x = -GEAR_R - 1; x <= GEAR_R + 1; x++) {
+      const float d = sqrtf((float)(x * x + y * y));
+      float cov = GEAR_R + 0.5f - d;  // disc, antialiased edge
+      if (cov <= 0) continue;
+      if (cov > 1) cov = 1;
+      uint16_t col = disc;
+      if (d > GEAR_R - 2) col = ring;  // 2 px border
+      // Gear: a ring with a hole and eight teeth.
+      const float th = atan2f((float)y, (float)x) * 8 / (2 * (float)M_PI);
+      const float frac = th - floorf(th);
+      const bool tooth = fabsf(frac - 0.5f) < 0.2f;
+      const float outer = tooth ? 11.5f : 8.5f;
+      if (d < outer + 0.5f && d > 3.5f) {
+        float g = fminf(outer + 0.5f - d, d - 3.5f);
+        if (g > 1) g = 1;
+        col = blend565(col, ink, (uint8_t)(g * 255));
+      }
+      uint16_t& p = fb[(gearCy + y) * SCREEN_W + gearCx + x];
+      p = blend565(p, col, (uint8_t)(cov * alpha));
+    }
+}
+
+bool uiGearHit(int16_t x, int16_t y) {
+  const int16_t r = GEAR_R + 12;  // fingers are wide
+  return gearUp && (x - gearCx) * (x - gearCx) + (y - gearCy) * (y - gearCy) <= r * r;
+}
+
+// One button in the open sky, bottom left: "Back to live" while a past flight
+// is shown, "Just missed <type>" (two lines) when nothing is nearby.
+enum class SkyButton : uint8_t { None, Live, JustMissed };
+static SkyButton skyBtn;
+static int16_t btnX, btnY, btnW, btnH;
+
+// The card's glass (75% toward BG) over the scene, inside a rounded rect.
+static void glassRoundRect(int16_t x, int16_t y, int16_t w, int16_t h, int16_t r) {
+  const uint16_t bg = tint565(BG);
+  const uint16_t bg75 = ((bg >> 1) & 0x7BEF) + ((bg >> 2) & 0x39E7);
+  uint16_t* fb = c->getBuffer();
+  for (int16_t j = 0; j < h; j++) {
+    int16_t inset = 0;
+    const int16_t d = j < r ? r - j : j >= h - r ? j - (h - 1 - r) : 0;  // rows into a corner
+    if (d > 0) inset = r - (int16_t)sqrtf((float)(r * r - (d - 0.5f) * (d - 0.5f)));
+    uint16_t* row = fb + (y + j) * SCREEN_W + x;
+    for (int16_t i = inset; i < w - inset; i++) row[i] = ((row[i] >> 2) & 0x39E7) + bg75;
+  }
+}
+
+// A plain arrow, `dir` -1 pointing left, +1 right; (x, y) is its tail-side end, vertically centred.
+static void drawButtonArrow(int16_t x, int16_t y, int8_t dir, uint16_t color) {
+  const int16_t len = 18, head = 7, t = 3;
+  const int16_t tip = x + dir * len;
+  c->fillRect(dir > 0 ? x : tip + 2, y - t / 2, len - 2, t, color);
+  c->fillTriangle(tip, y, tip - dir * head, y - head, tip - dir * head, y + head, color);
+}
+
+static constexpr int16_t ARROW_W = 18, ARROW_GAP = 12;
+
+static void drawSkyButton(SkyButton kind, const char* line1, const char* line2, uint16_t fill) {
+  // Solid, in the airline's colour: the one opaque swatch in the sky, so it reads as a button.
+  // Same serif as the card: a regular-weight label over the semibold type.
+  const int16_t pad = 20, gap = 16;
+  const AAFont* f1 = line2 ? &SerifReg22 : &SerifSemi22;
+  int16_t w = textWidth(f1, line1);
+  if (line2 && textWidth(&SerifSemi22, line2) > w) w = textWidth(&SerifSemi22, line2);
+  btnW = w + 2 * pad + ARROW_W + ARROW_GAP;
+  btnH = 2 * pad + f1->capHeight + (line2 ? gap + SerifSemi22.capHeight : 0);
+  btnX = (CARD_X - btnW) / 2;   // centred in the open sky
+  btnY = cardY + cardH - btnH;  // bottom edge level with the card's
+  glassRoundRect(btnX + 2, btnY + 5, btnW, btnH, 18);  // soft shadow beneath
+  c->fillRoundRect(btnX, btnY, btnW, btnH, 18, tint565(fill));
+  // Dark text on a light colour, light text on a dark one.
+  const int r = (fill >> 11) << 3, g = ((fill >> 5) & 0x3F) << 2, b = (fill & 0x1F) << 3;
+  const bool light = 299 * r + 587 * g + 114 * b > 150000;
+  const uint16_t ink = tint565(light ? BG : TEXT);
+  const uint16_t soft = tint565(light ? rgb(r * 2 / 5, g * 2 / 5, b * 2 / 5) : rgb((r + 2 * 240) / 3, (g + 2 * 236) / 3, (b + 2 * 228) / 3));
+  const int16_t mid = btnY + btnH / 2;
+  // Back to live points on to the present (arrow after); Just missed points back (arrow before).
+  int16_t tx = btnX + pad;
+  if (line2) {
+    drawButtonArrow(tx + ARROW_W, mid, -1, ink);
+    tx += ARROW_W + ARROW_GAP;
+  } else {
+    drawButtonArrow(btnX + btnW - pad - ARROW_W, mid, 1, ink);
+  }
+  const int16_t y = btnY + pad + f1->capHeight;
+  drawText(tx, y, f1, line2 ? soft : ink, line1);
+  if (line2) drawText(tx, y + gap + SerifSemi22.capHeight, &SerifSemi22, ink, line2);
+  skyBtn = kind;
+}
+
+static void drawSkyButtons(const Snapshot* s, const UiStatus& st) {
+  skyBtn = SkyButton::None;
+  if (st.history) {
+    drawSkyButton(SkyButton::Live, "Back to live", nullptr, s && s->count ? brandFor(s->flights[0]).accent : TEXT);
+  } else if (st.justMissed && s && s->ok && !s->count) {
+    char type[48];
+    const char* t = typeLabel(*st.justMissed);
+    const int16_t maxW = CARD_X - 2 * CARD_MARGIN - 40 - ARROW_W - ARROW_GAP;  // the open sky, less margins
+    const char* model = strchr(t, ' ');  // too long: drop the maker ("Boeing 737 MAX 8" -> "737 MAX 8")
+    if (textWidth(&SerifSemi22, t) > maxW && model) t = model + 1;
+    fitText(&SerifSemi22, *t ? t : "A flight", maxW, type, sizeof type);
+    drawSkyButton(SkyButton::JustMissed, "Just missed", type, brandFor(*st.justMissed).accent);
+  }
+}
+
+static bool skyButtonHit(SkyButton kind, int16_t x, int16_t y) {
+  const int16_t slop = 16;  // fingers are wide
+  return skyBtn == kind && x >= btnX - slop && x < btnX + btnW + slop && y >= btnY - slop && y < btnY + btnH + slop;
+}
+bool uiLiveButtonHit(int16_t x, int16_t y) { return skyButtonHit(SkyButton::Live, x, y); }
+bool uiJustMissedHit(int16_t x, int16_t y) { return skyButtonHit(SkyButton::JustMissed, x, y); }
+
+// The whole frame, into the display's back buffer, not yet pushed.
+static void renderCardFrame(const Snapshot* s, const UiStatus& st, bool full) {
+  if (!cardPx) cardPx = (uint16_t*)malloc(CARD_W * CARD_MAX_H * sizeof(uint16_t));
+  if (!cardRuns) cardRuns = (CardRun*)malloc(MAX_CARD_RUNS * sizeof(CardRun));
+  beginFrame(st, 0, 0, SCREEN_W, SCREEN_H);
+  setSky(st);
+  // The card's content changes only on full frames (and the loader's dots):
+  // draw it into the frame, keep a copy, and paint the scene over it.
+  const bool rebuild = full || !s;
+  if (rebuild) {
+    layoutCard(s, st);
+    c->fillRect(CARD_X, cardY, CARD_W, cardH, BG);
+    renderColumn(s, st);
+    if (!s && st.groundLoading) {
+      drawGroundLoader(st);
+    } else if (!s) {
+      char joining[48];
+      snprintf(joining, sizeof joining, "Joining %s", settingsGet().ssid);
+      drawLoaderText(st, st.wifi ? "Looking up" : "Connecting", st.wifi ? "Checking the sky" : joining);
+    }
+    if (cardPx)
+      for (int16_t r = 0; r < cardH; r++)
+        memcpy(cardPx + r * CARD_W, c->getBuffer() + (cardY + r) * SCREEN_W + CARD_X, CARD_W * sizeof(uint16_t));
+    findCardRuns();
+    sceneSetGlass(CARD_X, cardY, CARD_W, cardH, CARD_R, BG);
+  }
+  sceneSetTint(tintReady() ? tintG : nullptr, tintB);
+  renderPanel(s, st);
+  drawCardText(rebuild);
+  drawSkyButtons(s, st);
+  drawGear(st.gearAlpha);
+  sceneDrawFlyer(c->getBuffer(), SCREEN_W, SCREEN_H);  // over the card
+  if (s && s->count && s->flights[0].notable != Notable::None)
+    drawGlow(tint565(notableColor(s->flights[0], brandFor(s->flights[0]))), SCREEN_W);
+}
+
+void uiRender(const Snapshot* s, const UiStatus& st, bool full) {
+  if (!c || !c->getBuffer()) return;
+  renderCardFrame(s, st, full);
+  PROF_BEGIN(PROF_PUSH);
+  displayPushRect(c->getBuffer(), 0, 0, SCREEN_W, SCREEN_H);
+  PROF_END(PROF_PUSH);
+}
+
+void uiSlide(const Snapshot* s, const UiStatus& st, int8_t dir) {
+  constexpr size_t N = (size_t)SCREEN_W * SCREEN_H;
+  static uint16_t *from, *to;  // 768 KB each, kept for the next swipe (PSRAM: malloc puts big blocks there)
+  if (!from) from = (uint16_t*)malloc(N * 2);
+  if (!to) to = (uint16_t*)malloc(N * 2);
+  const uint16_t* shown = displayShownBuffer();
+#ifndef ARDUINO_ARCH_ESP32
+  shown = nullptr;  // the preview renders stills
+#endif
+  if (!c || !c->getBuffer() || !from || !to || !shown) return uiRender(s, st, true);
+  memcpy(from, shown, N * 2);
+  renderCardFrame(s, st, true);
+  memcpy(to, c->getBuffer(), N * 2);
+  // Ease out over ~0.3 s: each step only copies rows from the two frames.
+#ifdef ARDUINO_ARCH_ESP32
+  const uint32_t t0 = millis(), dur = 300;
+  for (;;) {
+    float u = (millis() - t0) / (float)dur;
+    if (u > 1) u = 1;
+    const float e = 1 - (1 - u) * (1 - u) * (1 - u);
+    const int o = (int)(e * SCREEN_W + 0.5f);
+    uint16_t* out = displayDrawBuffer(0, 0, SCREEN_W, SCREEN_H);
+    if (!out) break;
+    for (int y = 0; y < SCREEN_H; y++) {
+      uint16_t* row = out + y * SCREEN_W;
+      const uint16_t *a = from + y * SCREEN_W, *b = to + y * SCREEN_W;
+      if (dir > 0) {  // new screen enters from the left
+        memcpy(row, b + SCREEN_W - o, o * 2);
+        memcpy(row + o, a, (SCREEN_W - o) * 2);
+      } else {        // from the right
+        memcpy(row, a + o, (SCREEN_W - o) * 2);
+        memcpy(row + SCREEN_W - o, b, o * 2);
+      }
+    }
+    displayPushRect(out, 0, 0, SCREEN_W, SCREEN_H);
+    if (u >= 1) break;
+  }
+#endif
+}
+#else
 void uiRender(const Snapshot* s, const UiStatus& st, bool full) {
   if (!c || !c->getBuffer()) return;
   // What this frame repaints: everything, the sky panel (clouds, plane), or
@@ -1080,6 +1511,14 @@ void uiRender(const Snapshot* s, const UiStatus& st, bool full) {
   displayPushRect(c->getBuffer(), x, y, w, h);
   PROF_END(PROF_PUSH);
 }
+#endif
+
+#if !CARD_UI
+bool uiGearHit(int16_t, int16_t) { return false; }
+void uiSlide(const Snapshot* s, const UiStatus& st, int8_t) { uiRender(s, st, true); }
+bool uiLiveButtonHit(int16_t, int16_t) { return false; }  // no touch on the column layout
+bool uiJustMissedHit(int16_t, int16_t) { return false; }
+#endif
 
 // ---------------------------------------------------------------- setup screen
 
@@ -1178,6 +1617,23 @@ void uiRenderSetup(const NetInfo& n, const UiStatus& st) {
 
 // ---------------------------------------------------------------- button screens
 
+static int16_t wifiX, wifiY, wifiW, wifiH;
+
+bool uiWifiButtonHit(int16_t x, int16_t y) {
+  const int16_t slop = 16;
+  return wifiW && x >= wifiX - slop && x < wifiX + wifiW + slop && y >= wifiY - slop && y < wifiY + wifiH + slop;
+}
+
+// "Change Wi-Fi": starts the setup hotspot (touch screens; the button's 3 s hold otherwise).
+static void drawWifiButton(int16_t x, int16_t y) {
+  const int16_t pad = 20;
+  wifiH = 2 * pad + SerifSemi22.capHeight;
+  wifiW = textWidth(&SerifSemi22, "Change Wi-Fi") + 2 * pad;
+  wifiX = x, wifiY = y;
+  c->fillRoundRect(x, y, wifiW, wifiH, 18, TEXT);
+  drawText(x + pad, y + pad + SerifSemi22.capHeight, &SerifSemi22, BG, "Change Wi-Fi");
+}
+
 void uiRenderSettingsLink(const NetInfo& n, const UiStatus& st) {
   if (!c || !c->getBuffer()) return;
   beginFrame(st, 0, 0, SCREEN_W, SCREEN_H);
@@ -1186,7 +1642,11 @@ void uiRenderSettingsLink(const NetInfo& n, const UiStatus& st) {
   constexpr int16_t tile = U(236), tileX = SX + MARGIN, tileY = U(42);
   constexpr int16_t x = tileX + tile + U(22), w = SX + U(480) - MARGIN - x;
   drawText(x, U(76), &SerifSemi36, TEXT, "Settings");
-  if (!*n.ip) {
+  wifiW = 0;
+  if (!*n.ip && CARD_UI) {
+    drawText(x, U(112), &SerifReg18, TEXT, "Not on Wi-Fi yet.");
+    drawWifiButton(x, U(130));
+  } else if (!*n.ip) {
     drawText(x, U(112), &SerifReg18, TEXT, "Not on Wi-Fi yet.");
     drawText(x, U(134), &SerifReg18, TEXT, "Hold the button 3 s");
     drawText(x, U(156), &SerifReg18, TEXT, "to set it up.");
@@ -1196,11 +1656,13 @@ void uiRenderSettingsLink(const NetInfo& n, const UiStatus& st) {
     drawQrTile(url, tileX, tileY, tile);
     drawText(x, U(112), &SerifReg18, TEXT, "Scan with a phone");
     drawText(x, U(134), &SerifReg18, TEXT, "on the same Wi-Fi.");
+    if (CARD_UI) drawWifiButton(x, U(150));
     drawText(x, U(216), &Mono12, MUTED, "OR OPEN");
     drawFitted(x, U(238), &Mono16, TEXT, n.ip, w);
     drawFitted(x, U(260), &Mono16, TEXT, HOSTNAME ".local", w);
   }
-  drawFitted(SX + MARGIN, U(306), &SerifReg18, MUTED, "Press the button to go back.", U(480) - 2 * MARGIN);
+  drawFitted(SX + MARGIN, U(306), &SerifReg18, MUTED,
+             CARD_UI ? "Tap anywhere else to go back." : "Press the button to go back.", U(480) - 2 * MARGIN);
   tintRect(0, 0, SCREEN_W, SCREEN_H);
   displayPush(c->getBuffer());
 }

@@ -15,6 +15,7 @@
 #include "display.h"
 #include "flights.h"
 #include "ground.h"
+#include "history.h"
 #include "logos.h"
 #include "net.h"
 #include "night.h"
@@ -23,6 +24,8 @@
 #include "seen.h"
 #include "settings.h"
 #include "sim.h"
+#include "touch.h"
+#include "scene.h"
 #include "ui.h"
 
 static Snapshot snap;      // what's on screen
@@ -85,6 +88,83 @@ static uint32_t nextHoldFrameMs;
 
 static NightLook look{255, 0, false};
 
+// Touch history: swipe left for earlier flights, right for later; the button
+// (or a minute untouched) goes back to live.
+static constexpr uint32_t HISTORY_IDLE_MS = 60000;
+static uint32_t histId;        // entry shown (0 = live); ids survive new entries
+static uint32_t histTouchMs;
+static int8_t slideDir;
+static uint32_t lastTouchMs;   // any gesture: shows the settings gear for a while
+static constexpr uint32_t GEAR_IN_MS = 200, GEAR_SHOW_MS = 8000, GEAR_OUT_MS = 400;
+
+static uint8_t gearAlpha(uint32_t now) {
+  if (!lastTouchMs) return 0;
+  const uint32_t t = now - lastTouchMs;
+  if (t < GEAR_IN_MS) return t * 255 / GEAR_IN_MS;
+  if (t < GEAR_SHOW_MS) return 255;
+  if (t < GEAR_SHOW_MS + GEAR_OUT_MS) return 255 - (t - GEAR_SHOW_MS) * 255 / GEAR_OUT_MS;
+  return 0;
+}        // pending slide: +1 back in time (enters from the left), -1 forward
+
+static void noteShown() {
+  time_t t = time(nullptr);
+  if (haveSnap && snap.count && t > 1700000000) historyNote(snap.flights[0], t);
+}
+
+// Returns true when what's on screen changed.
+static bool handleTouch(uint32_t now, const UiStatus& st) {
+  bool changed = false;
+#if HISTORY_DEMO
+  static bool seeded;
+  if (!seeded && time(nullptr) > 1700000000) {
+    seeded = true, changed = true;
+    historySeedDemo(time(nullptr));
+  }
+#endif
+  int pos = histId ? historyFind(histId) : -1;
+  if (histId && (pos < 0 || now - histTouchMs > HISTORY_IDLE_MS)) pos = -1, changed = true, slideDir = -1;
+  TouchEvent e;
+  while (touchNext(e)) {
+    if (netInfo().mode == NetMode::Setup) continue;
+    if (overlay == Overlay::SettingsLink) {  // a tap closes it, or starts Wi-Fi setup
+      if (e.gesture != Gesture::Tap) continue;
+      overlay = Overlay::None;
+      if (uiWifiButtonHit(e.x, e.y)) netOpenSetup();
+      lastTouchMs = 0;
+      changed = true;
+      continue;
+    }
+    if (overlay != Overlay::None) continue;
+    // The gear only takes a tap once it's showing: the first touch reveals it.
+    if (e.gesture == Gesture::Tap && gearAlpha(now) && uiGearHit(e.x, e.y)) {
+      overlay = Overlay::SettingsLink;
+      overlayUntilMs = now + SETTINGS_QR_MS;
+      uiRenderSettingsLink(netInfo(), st);
+      continue;
+    }
+    lastTouchMs = now ? now : 1;
+    if (e.gesture == Gesture::Tap && uiPlaneTap(e.x, e.y, now)) continue;
+    // Entry 0 is usually the flight on screen now: start past it.
+    int first = historyCount() && haveSnap && snap.count && !strcmp(historyAt(0)->f.hex, snap.flights[0].hex);
+    int was = pos;
+    // Pulling the screen in from the left (a rightward swipe) goes back in time.
+    if (e.gesture == Gesture::SwipeRight) {
+      if (pos + 1 < historyCount()) pos = pos < 0 ? (first < historyCount() ? first : -1) : pos + 1;
+    } else if (e.gesture == Gesture::SwipeLeft) {
+      if (pos >= 0) pos = pos - 1 < first ? -1 : pos - 1;
+    } else if (e.gesture == Gesture::Tap && pos >= 0 && uiLiveButtonHit(e.x, e.y)) {
+      pos = -1;
+    } else if (e.gesture == Gesture::Tap && pos < 0 && historyCount() && uiJustMissedHit(e.x, e.y)) {
+      pos = 0;
+    }
+    histTouchMs = now;
+    if (pos != was) slideDir = pos > was ? 1 : -1;  // -1 is live, so higher is older
+    changed |= pos != was;
+  }
+  histId = pos >= 0 ? historyAt(pos)->id : 0;
+  return changed;
+}
+
 static UiStatus readStatus() {
   UiStatus st{};
   st.wifi = netInfo().mode == NetMode::Online;
@@ -100,10 +180,12 @@ static UiStatus readStatus() {
   if (st.sunKnown) sunPosition(t, cfg.lat, cfg.lon, st.sunElevDeg, st.sunAzDeg);
   st.cloudCover = weatherCloudCover();
   GroundStatus g = groundStatus();
-  st.groundLoading = g.loading;
+  st.groundLoading = g.loading && !SKY_SCENE;
   st.groundHave = g.have;
   st.groundWant = g.want;
   simApplyStatus(st);  // serial debug: another time, sun or weather
+  // Nothing on screen but something went by: offer it.
+  if (haveSnap && snap.ok && !snap.count && historyCount()) st.justMissed = &historyAt(0)->f;
   return st;
 }
 
@@ -184,12 +266,14 @@ void setup() {
   }
 
   logosBegin();
+  sceneBegin();
   netBegin();
   portalBegin();
   // SNTP starts from the flight task once online (see startClock in flights.cpp).
   setenv("TZ", settingsGet().tz, 1);
   tzset();
   flightsBegin();
+  touchBegin();
 }
 
 void loop() {
@@ -200,9 +284,9 @@ void loop() {
 
   bool redraw = false;
   bool wasNotable = haveSnap && snap.count && snap.flights[0].notable != Notable::None;
-  if (flightsLatest(latest, snapSeq) && present(now)) redraw = true;
+  if (flightsLatest(latest, snapSeq) && present(now)) redraw = true, noteShown();
   // A held flight that never resolves still has to appear eventually.
-  if (holdingSince && now - holdingSince > HOLD_MAX_MS && present(now)) redraw = true;
+  if (holdingSince && now - holdingSince > HOLD_MAX_MS && present(now)) redraw = true, noteShown();
   if (netVersion() != lastNetVersion) {
     lastNetVersion = netVersion();
     redraw = true;
@@ -236,6 +320,8 @@ void loop() {
 
   Overlay before = overlay;
   if (handleButton(now, st)) redraw = true;
+  if (handleTouch(now, st)) redraw = true;
+  st.gearAlpha = gearAlpha(now);
   if (before == Overlay::None && overlay != Overlay::None && lastBrightness < 80) {
     displaySetBrightness(80);  // the hold screen has to be readable during quiet hours
     lastBrightness = 80;
@@ -262,12 +348,33 @@ void loop() {
   } else if (redraw || (!look.quiet && (int32_t)(now - nextFrameMs) >= 0)) {
     static Snapshot simSnap;  // large: static, not on the loop stack
     const Snapshot* shown = st.groundLoading ? nullptr : simApplySnapshot(haveSnap ? &snap : nullptr, simSnap);
+    // A past flight: on its own, as it was at its closest, under that time's sky.
+    UiStatus past = st;
+    if (const PastFlight* p = histId ? historyAt(historyFind(histId)) : nullptr) {
+      memset(&simSnap, 0, sizeof simSnap);
+      simSnap.flights[0] = p->f;
+      simSnap.flights[0].posMs = now;
+      simSnap.count = 1;
+      simSnap.totalInRange = 1;
+      simSnap.ok = true;
+      simSnap.updatedMs = now;
+      shown = &simSnap;
+
+      past.history = true;
+      localtime_r(&p->at, &past.now);
+      Settings cfg = settingsGet();
+      past.sunKnown = true;
+      sunPosition(p->at, cfg.lat, cfg.lon, past.sunElevDeg, past.sunAzDeg);
+    }
+    const UiStatus& shownSt = shown == &simSnap && histId ? past : st;
     // Ground and clouds step every SKY_STEP_MS: once a second on the SPI screen
     // (smoother-looking than ~7 fps of 1-2 px moves, and far cheaper), ~15 fps
     // on the RGB panel. The loading animation runs at UI_FPS.
     nextFrameMs = now + (shown ? SKY_STEP_MS : 1000 / UI_FPS);
     uint32_t t0 = millis();
-    uiRender(shown, st, redraw);
+    if (slideDir && redraw) uiSlide(shown, shownSt, slideDir);
+    else uiRender(shown, shownSt, redraw);
+    slideDir = 0;
     const uint32_t ms = millis() - t0;
     frameMsTotal += ms;
     if (ms > frameMsMax) frameMsMax = ms;
@@ -276,7 +383,7 @@ void loop() {
   }
 
   if ((int32_t)(now - nextStatusMs) >= 0) {
-    nextStatusMs = now + 30000;
+    nextStatusMs = now + 10000;
     Serial.printf("status: net %d rssi %d, heap %u (min %u, block %u), psram %u, stack free %u, flights %u, frame %u ms (max %u, %u of %u slow)\n",
                   (int)netInfo().mode, WiFi.RSSI(), (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap(),
                   (unsigned)ESP.getMaxAllocHeap(),
@@ -284,6 +391,9 @@ void loop() {
                   (unsigned)uxTaskGetStackHighWaterMark(nullptr), haveSnap ? snap.count : 0,
                   frames ? (unsigned)(frameMsTotal / frames) : 0, (unsigned)frameMsMax, (unsigned)framesSlow,
                   (unsigned)frames);
+    char ts[96];
+    touchStats(ts, sizeof ts);
+    if (*ts) Serial.printf("touch: %s\n", ts);
     profPrint(frames);
 #ifdef PROFILE
     groundProfPrint();

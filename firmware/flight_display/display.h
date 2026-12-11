@@ -13,3 +13,5 @@ void displaySetBrightness(uint8_t level);  // 0 = off, 255 = full
 // x,y,w,h and is then pushed with that same rectangle. Others return nullptr:
 // draw into your own buffer and push that.
 uint16_t* displayDrawBuffer(int16_t x, int16_t y, int16_t w, int16_t h);
+// The frame buffer on screen now (stride SCREEN_W), or nullptr if the backend has none.
+const uint16_t* displayShownBuffer();

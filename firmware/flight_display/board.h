@@ -44,7 +44,7 @@
 #define PIN_LCD_DATA {8, 3, 46, 9, 1, 5, 6, 7, 15, 16, 4, 45, 48, 47, 21, 14}
 #define LCD_PCLK_HZ 15500000  // the vendor demo's clock. 12 MHz is below what the panel accepts: it worked for hours, then the panel dropped into its own colour test (both boards)
 #define PIN_TFT_LITE 2        // backlight PWM (not in the vendor docs: confirmed on the board)
-#define PIN_TOUCH_SDA 19      // GT911, unused for now
+#define PIN_TOUCH_SDA 19      // GT911 (touch.cpp)
 #define PIN_TOUCH_SCL 20
 #define PIN_TOUCH_INT 18
 #define PIN_TOUCH_RST 38

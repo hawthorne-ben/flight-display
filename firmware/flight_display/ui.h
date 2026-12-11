@@ -23,6 +23,13 @@ struct UiStatus {
   // the column shows its progress instead of flights.
   bool groundLoading;
   int groundHave, groundWant;
+  // Showing a past flight (touch history): `now` and the sun are from when it
+  // passed, and a button offers the way back to live.
+  bool history;
+  // Nothing nearby but a flight went by earlier: offered as "Just missed ..." (card UI).
+  const Flight* justMissed;
+  // Settings gear in the card's corner: 0 hidden, 255 fully shown (fades with touches).
+  uint8_t gearAlpha;
 };
 
 bool uiBegin();
@@ -30,6 +37,20 @@ bool uiBegin();
 // clouds; `full` pushes the whole screen (content changed), otherwise only the
 // animated regions go to the panel.
 void uiRender(const Snapshot* snap, const UiStatus& st, bool full);
+// Like uiRender(full), but slides the new screen in over the old one: from the
+// left (dir +1, going back in time) or the right (dir -1). Blocks ~0.3 s.
+void uiSlide(const Snapshot* snap, const UiStatus& st, int8_t dir);
+// A tap at (x, y): if it's on the plane, the plane flies off past the camera,
+// then a few seconds later flies back in from the distance. True if it took the tap.
+bool uiPlaneTap(int16_t x, int16_t y, uint32_t nowMs);
+// True if (x, y) is on the card's settings gear (while it's showing).
+bool uiGearHit(int16_t x, int16_t y);
+// True if (x, y) is on the settings screen's "Change Wi-Fi" button.
+bool uiWifiButtonHit(int16_t x, int16_t y);
+// True if (x, y) is on the "back to live" button shown with a past flight.
+bool uiLiveButtonHit(int16_t x, int16_t y);
+// True if (x, y) is on the "Just missed" button of the nothing-nearby card.
+bool uiJustMissedHit(int16_t x, int16_t y);
 // Setup-hotspot screen: Wi-Fi QR code, manual join details, and net status line.
 void uiRenderSetup(const NetInfo& n, const UiStatus& st);
 // QR code for the settings page (http://<ip>/), shown after a 1 s button hold.

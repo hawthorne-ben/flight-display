@@ -17,3 +17,9 @@ tools/sprites/raw/
 tools/sprites/out/
 tools/sprites/contact_sheet*.png
 *.spr
+
+# Local secrets (Gemini API key for tools/sprites)
+.env
+
+# Python bytecode
+__pycache__/

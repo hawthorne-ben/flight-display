@@ -8,6 +8,7 @@
 #include <ctype.h>
 
 #include "airlines.h"
+#include "config.h"
 #include "geo.h"
 #include "planes.h"
 #include "seen.h"
@@ -801,11 +802,18 @@ static void fetchTask(void*) {
     heartbeatMs = millis();
     pollWeather();
     heartbeatMs = millis();
+#if !SKY_SCENE  // the sky scene draws no ground: nothing to download or prefetch
     groundDownloadStep();  // a few satellite tiles at a time until home is covered
+#endif
     heartbeatMs = millis();
     while (millis() - start < wait) {  // in steps, so the heartbeat shows we're alive while backing off
+#if SKY_SCENE
+      vTaskDelay(pdMS_TO_TICKS(250));
+      if (false) {
+#else
       // Downloading the ground for a new home: keep at it between polls.
       if (groundStatus().loading) {
+#endif
         groundDownloadStep();
       } else {
         groundPrefetchStep();  // tiles for the view and the way ahead, into memory
