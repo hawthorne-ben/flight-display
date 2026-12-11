@@ -7,6 +7,20 @@
 | `faceplate_plain.dxf` / `.png` | 150 x 100 mm plate, R4 corners; window 98.0 x 56.4 mm with R2 corners |
 | `faceplate_window.dxf` / `.png` | Same plate, with an aircraft-cabin window (R14 corners) |
 
+**Test print:** `uv run hardware/make_faceplate_test.py` writes
+`hardware/model/faceplate_test.{stl,3mf,png}`: this plate scaled to a 2 in (50.8 mm) wide
+window, 77.7 x 51.8 x 4 mm, to try the window chamfer and the rounded corners and edges.
+Only the outline is scaled; the thickness, chamfer and rounding are full size. Print it
+face up (back on the bed) so the front is the smooth top surface.
+
+**Casting it (Jesmonite):** `uv run hardware/make_faceplate_mold.py` writes
+`hardware/model/faceplate_mold.{stl,3mf,png}`, a pour mold for the same piece, cast face
+down. The mold floor forms the front (chamfer and rounding), and the open top levels
+into the flat back. It has a 1 mm floor, walls 5 mm above the fill line (marked by a
+groove outside) and takes about 10 ml to the line. The cavity walls and the window island
+have 2 degrees of draft above the rounding and chamfer so the casting lets go. Print it floor on the bed, no
+supports; ironing and fine layers give a smoother front face.
+
 The window is the display's viewing area plus 1 mm on every side. The glass around the
 viewing area is black, so the extra millimetre only absorbs tolerance. The window sits
 20 mm from the top, which leaves a slightly deeper chin. There are **no holes**: the

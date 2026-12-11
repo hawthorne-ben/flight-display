@@ -31,7 +31,10 @@ FONTS = [
 
 # Slot -> Unicode. Keep in sync with the AA_* defines in aafont.h.
 EXTRAS = {0x7F: 0x00B7, 0x80: 0x00B0, 0x81: 0x2191, 0x82: 0x2193}
-FIRST, LAST = 0x20, max(EXTRAS)
+# Latin-1 letters (accented city and airline names) sit at their own code points;
+# ui.cpp decodes UTF-8 into these slots and folds anything else to a base letter.
+LATIN1 = range(0xC0, 0x100)
+FIRST, LAST = 0x20, max(LATIN1)
 
 
 # The 800x480 board draws the same layout at 1.5x (UI_SCALE in board.h): same
@@ -44,8 +47,8 @@ def convert(name, ttf, px, sub=""):
     face.set_pixel_sizes(0, px)
     bitmap, glyphs = bytearray(), []
     for code in range(FIRST, LAST + 1):
-        cp = EXTRAS.get(code, code)
-        if not face.get_char_index(cp):
+        cp = EXTRAS.get(code, code if code < 0x7F or code in LATIN1 else 0)
+        if not cp or not face.get_char_index(cp):
             glyphs.append((len(bitmap), 0, 0, 0, 0, 0))
             continue
         face.load_char(cp, freetype.FT_LOAD_RENDER | freetype.FT_LOAD_TARGET_LIGHT)

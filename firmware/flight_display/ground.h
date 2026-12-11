@@ -33,6 +33,9 @@ const uint16_t* groundTile(int z, int tx, int ty);
 // One tile pixel by its world position at zoom z (tile px, not layer px);
 // false if its tile isn't stored.
 bool groundPixel(int z, int gx, int gy, uint16_t& out);
+// The 2x2 pixels at (gx, gy)..(gx+1, gy+1), for a bilinear tap: one tile lookup
+// when they're in the same tile (almost always). False if any is missing.
+bool groundQuad(int z, int gx, int gy, uint16_t out[4]);
 // Changes whenever tiles arrive or are cleared, so callers can retry misses.
 uint32_t groundVersion();
 
@@ -42,7 +45,24 @@ uint32_t groundVersion();
 // Class of the road at road px (rx, ry), world coordinates at z14:
 //   0 none, 1 local street, 2 arterial or ramp, 3 freeway; -1 no road map there.
 static constexpr int ROAD_ZOOM = 14, ROAD_AREA_ZOOM = 13, ROAD_PX = 512;
-int groundRoadAt(int rx, int ry);
+// Water (same boards): how much of the ground at global pixel (fx, fy) of level z
+// is water, 0..256, from the USGS hydrography map of the drawn tile; -1 when the
+// tile isn't loaded or has no water map (guess from the photo's colour then).
+int groundWetAt(int z, float fx, float fy);
+int groundRoadAt(int rx, int ry, int shift = 0);  // shift: sample at 1/2^shift detail (max road class per cell)
+
+// Warm the tile cache for a view (UI task; the fetch task does the reading): its
+// centre and half-size in layer px, its scale, and how fast it moves (layer px a
+// second). Loads the tiles in view now, then those along the way ahead, so drawing
+// reads from memory, not the card. Call on a new view and now and then as it moves.
+void groundPrefetch(double cx, double cy, float halfW, float halfH, float scale, float vx, float vy);
+// With -DPROFILE: tile decodes and card reads since the last call, to serial.
+void groundProfPrint();
+
+// Fetch task: does the latest prefetch request, if any.
+void groundPrefetchStep();
+// Fetch task, when idle: pools the road maps for zoomed-out views, an area a call.
+void groundRoadPoolStep();
 
 // Moving the centre clears the tiles, like moving home does.
 void groundSetCentre(bool on, float lat, float lon);
