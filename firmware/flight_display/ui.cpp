@@ -1274,14 +1274,27 @@ static void drawCardText(bool rebuilt) {
 // Settings gear, top right of the card, over an opaque disc so a long airline
 // name runs under it rather than through it. Drawn per pixel so it can fade.
 static constexpr int16_t GEAR_R = 22;  // disc radius
-static int16_t gearCx, gearCy;
+static int16_t gearCx, gearCy, listCx;
 static bool gearUp;
 
-static void drawGear(uint8_t alpha) {
-  gearUp = alpha > 0;
-  if (!gearUp) return;
-  gearCx = CARD_X + CARD_W - 14 - GEAR_R;
-  gearCy = cardY + 14 + GEAR_R;
+// Coverage (0..1) of the list glyph at (x, y) from the disc's centre: three rows,
+// each a dot and a line, with rounded ends.
+static float listInk(int16_t x, int16_t y) {
+  float best = 0;
+  for (int row = -1; row <= 1; row++) {
+    const float cy = row * 6.0f, dy = fabsf(y - cy);
+    // dot at x = -7, line from x = -2 to 9; both 1.6 px in radius
+    const float dDot = sqrtf((x + 7.0f) * (x + 7.0f) + dy * dy);
+    const float lx = x < -2 ? -2.0f : x > 9 ? 9.0f : (float)x;
+    const float dLine = sqrtf((x - lx) * (x - lx) + dy * dy);
+    const float d = fminf(dDot, dLine);
+    best = fmaxf(best, fminf(1.0f, fmaxf(0.0f, 2.1f - d)));
+  }
+  return best;
+}
+
+// One icon disc: `gear` true for the gear, false for the list.
+static void drawIconDisc(int16_t cx, int16_t cy, uint8_t alpha, bool gear) {
   const uint16_t disc = tint565(BG), ring = tint565(DIVIDER), ink = tint565(MUTED);
   uint16_t* fb = c->getBuffer();
   for (int16_t y = -GEAR_R - 1; y <= GEAR_R + 1; y++)
@@ -1292,25 +1305,42 @@ static void drawGear(uint8_t alpha) {
       if (cov > 1) cov = 1;
       uint16_t col = disc;
       if (d > GEAR_R - 2) col = ring;  // 2 px border
-      // Gear: a ring with a hole and eight teeth.
-      const float th = atan2f((float)y, (float)x) * 8 / (2 * (float)M_PI);
-      const float frac = th - floorf(th);
-      const bool tooth = fabsf(frac - 0.5f) < 0.2f;
-      const float outer = tooth ? 11.5f : 8.5f;
-      if (d < outer + 0.5f && d > 3.5f) {
-        float g = fminf(outer + 0.5f - d, d - 3.5f);
-        if (g > 1) g = 1;
-        col = blend565(col, ink, (uint8_t)(g * 255));
+      float g = 0;
+      if (gear) {
+        // Gear: a ring with a hole and eight teeth.
+        const float th = atan2f((float)y, (float)x) * 8 / (2 * (float)M_PI);
+        const float frac = th - floorf(th);
+        const bool tooth = fabsf(frac - 0.5f) < 0.2f;
+        const float outer = tooth ? 11.5f : 8.5f;
+        if (d < outer + 0.5f && d > 3.5f) g = fminf(1.0f, fminf(outer + 0.5f - d, d - 3.5f));
+      } else {
+        g = listInk(x, y);
       }
-      uint16_t& p = fb[(gearCy + y) * SCREEN_W + gearCx + x];
+      if (g > 0) col = blend565(col, ink, (uint8_t)(g * 255));
+      uint16_t& p = fb[(cy + y) * SCREEN_W + cx + x];
       p = blend565(p, col, (uint8_t)(cov * alpha));
     }
 }
 
-bool uiGearHit(int16_t x, int16_t y) {
-  const int16_t r = GEAR_R + 12;  // fingers are wide
-  return gearUp && (x - gearCx) * (x - gearCx) + (y - gearCy) * (y - gearCy) <= r * r;
+static void drawGear(uint8_t alpha) {
+  gearUp = alpha > 0;
+  if (!gearUp) return;
+  gearCx = CARD_X + CARD_W - 18 - GEAR_R;
+  gearCy = cardY + 18 + GEAR_R;
+  listCx = gearCx - 2 * GEAR_R - 22;  // the stats list, left of it, with room between for a finger
+  drawIconDisc(listCx, gearCy, alpha, false);
+  drawIconDisc(gearCx, gearCy, alpha, true);
 }
+
+static bool discHit(int16_t cx, int16_t x, int16_t y) {
+  // Fingers are wide: a box well past the disc, split halfway between the two.
+  const int16_t half = GEAR_R + 11, up = GEAR_R + 20, down = GEAR_R + 24;
+  if (!gearUp || y < gearCy - up || y > gearCy + down) return false;
+  if (cx == gearCx) return x > gearCx - half && x < CARD_X + CARD_W + 16;
+  return x > listCx - GEAR_R - 22 && x <= gearCx - half;
+}
+bool uiGearHit(int16_t x, int16_t y) { return discHit(gearCx, x, y); }
+bool uiListHit(int16_t x, int16_t y) { return discHit(listCx, x, y); }
 
 // One button in the open sky, bottom left: "Back to live" while a past flight
 // is shown, "Just missed <type>" (two lines) when nothing is nearby.
@@ -1515,6 +1545,9 @@ void uiRender(const Snapshot* s, const UiStatus& st, bool full) {
 
 #if !CARD_UI
 bool uiGearHit(int16_t, int16_t) { return false; }
+bool uiListHit(int16_t, int16_t) { return false; }
+void uiRenderStats(const Stats&, uint8_t, float, bool, const UiStatus&) {}
+int uiStatsRangeHit(int16_t, int16_t) { return -1; }
 void uiSlide(const Snapshot* s, const UiStatus& st, int8_t) { uiRender(s, st, true); }
 bool uiLiveButtonHit(int16_t, int16_t) { return false; }  // no touch on the column layout
 bool uiJustMissedHit(int16_t, int16_t) { return false; }
@@ -1666,6 +1699,117 @@ void uiRenderSettingsLink(const NetInfo& n, const UiStatus& st) {
   tintRect(0, 0, SCREEN_W, SCREEN_H);
   displayPush(c->getBuffer());
 }
+
+#if CARD_UI
+// ---------------------------------------------------------------- stats page
+
+static constexpr int16_t SEL_X = 462, SEL_Y = 28, SEL_W = 300, SEL_H = 48;
+static const char* const kRangeNames[STAT_RANGES] = {"Day", "Week", "Month"};
+
+int uiStatsRangeHit(int16_t x, int16_t y) {
+  if (y < SEL_Y - 12 || y >= SEL_Y + SEL_H + 12 || x < SEL_X - 8 || x >= SEL_X + SEL_W + 8) return -1;
+  int r = (x - SEL_X) * STAT_RANGES / SEL_W;
+  return r < 0 ? 0 : r >= STAT_RANGES ? STAT_RANGES - 1 : r;
+}
+
+// The airline's logo shrunk to `px`, else a brand-colour tile with its code.
+static void drawMiniLogo(int16_t x, int16_t y, int16_t px, const StatRow& row) {
+  char cs[8];
+  snprintf(cs, sizeof cs, "%s1", row.op);
+  if (const uint16_t* src = logoFor(cs, BG_RGB)) {
+    uint16_t* fb = c->getBuffer();
+    for (int16_t dy = 0; dy < px; dy++)
+      for (int16_t dx = 0; dx < px; dx++) {
+        // Box filter over the source pixels this one covers.
+        const int sx0 = dx * LOGO_PX / px, sx1 = (dx + 1) * LOGO_PX / px;
+        const int sy0 = dy * LOGO_PX / px, sy1 = (dy + 1) * LOGO_PX / px;
+        uint32_t r = 0, g = 0, b = 0, n = 0;
+        for (int sy = sy0; sy < sy1; sy++)
+          for (int sx = sx0; sx < sx1; sx++, n++) {
+            const uint16_t v = src[sy * LOGO_PX + sx];
+            r += v >> 11, g += v >> 5 & 0x3F, b += v & 0x1F;
+          }
+        if (n) fb[(y + dy) * SCREEN_W + x + dx] = (r / n) << 11 | (g / n) << 5 | (b / n);
+      }
+    return;
+  }
+  const Airline* a = airlineFor(cs);
+  c->fillRoundRect(x, y, px, px, px / 5, row.color ? row.color : DIVIDER);
+  const char* code = a && *a->iata ? a->iata : row.op;
+  drawCenteredIn(x, px, y + (px + Mono12.capHeight) / 2, &Mono12, row.color ? BG : TEXT, code);
+}
+
+// 1204 -> "1,204"
+static void thousands(uint32_t v, char* out, size_t n) {
+  char raw[12];
+  int len = snprintf(raw, sizeof raw, "%lu", (unsigned long)v), o = 0;
+  for (int i = 0; i < len && o + 1 < (int)n; i++) {
+    if (i && (len - i) % 3 == 0 && o + 2 < (int)n) out[o++] = ',';
+    out[o++] = raw[i];
+  }
+  out[o] = 0;
+}
+
+// One row: label above a bar sized against the column's top count.
+static void drawStatRow(int16_t x, int16_t y, int16_t maxBar, const StatRow& row, uint32_t top, uint16_t barColor) {
+  char label[28];
+  fitText(&SerifReg18, row.label, maxBar + 40, label, sizeof label);
+  drawText(x, y + 16, &SerifReg18, TEXT, label);
+  const int16_t w = (int16_t)(top ? (int32_t)maxBar * row.count / top : 0);
+  c->fillRoundRect(x, y + 26, w < 8 ? 8 : w, 10, 5, barColor);
+  char n[16];
+  thousands(row.count, n, sizeof n);
+  drawText(x + (w < 8 ? 8 : w) + 8, y + 36, &Mono12, MUTED, n);
+}
+
+void uiRenderStats(const Stats& s, uint8_t range, float sel, bool haveLog, const UiStatus& st) {
+  if (!c || !c->getBuffer()) return;
+  beginFrame(st, 0, 0, SCREEN_W, SCREEN_H);
+  c->fillScreen(BG);
+  constexpr int16_t L = 40, R = 424;  // the two columns: airlines, aircraft
+  constexpr uint16_t BAR = rgb(150, 162, 180);
+
+  drawText(L, 66, &SerifSemi36, TEXT, "Overhead");
+  static const char* const spans[STAT_RANGES] = {"day", "week", "month"};
+  char sub[64];
+  if (!haveLog) snprintf(sub, sizeof sub, "Needs the SD card to keep a log");
+  else {
+    char n[16];
+    thousands(s.total, n, sizeof n);
+    snprintf(sub, sizeof sub, "%s aircraft in the last %s", n, spans[range]);
+  }
+  drawText(L, 96, &SerifReg18, MUTED, sub);
+
+  // Range selector: a track with a sliding highlight.
+  const int16_t segW = SEL_W / STAT_RANGES;
+  c->fillRoundRect(SEL_X, SEL_Y, SEL_W, SEL_H, SEL_H / 2, DIVIDER);
+  c->fillRoundRect(SEL_X + 4 + (int16_t)lroundf(sel * segW), SEL_Y + 4, segW - 8, SEL_H - 8, (SEL_H - 8) / 2, TEXT);
+  for (int r = 0; r < STAT_RANGES; r++) {
+    const float near = fmaxf(0, 1 - fabsf(sel - r));  // label turns dark under the highlight
+    drawCenteredIn(SEL_X + r * segW, segW, SEL_Y + (SEL_H + SerifReg18.capHeight) / 2, &SerifReg18,
+                   blend565(MUTED, BG, (uint8_t)(near * 255)), kRangeNames[r]);
+  }
+
+  if (!s.total) {
+    drawCenteredIn(0, SCREEN_W, 290, &SerifReg22, MUTED,
+                   haveLog ? "Nothing logged yet" : "No log on this display");
+  } else {
+    constexpr int16_t y0 = 128, rowH = 47, logo = 38;  // logo spans the label and its bar
+    for (int i = 0; i < s.nAirlines; i++) {
+      const StatRow& row = s.airlines[i];
+      const int16_t y = y0 + i * rowH;
+      drawMiniLogo(L, y, logo, row);
+      drawStatRow(L + logo + 14, y, 240, row, s.airlines[0].count, BAR);
+    }
+    if (!s.nAirlines) drawText(L, y0 + 24, &SerifReg18, MUTED, "No airline flights");
+    for (int i = 0; i < s.nTypes; i++)
+      drawStatRow(R, y0 + i * rowH, 290, s.types[i], s.types[0].count, BAR);
+  }
+  drawCenteredIn(0, SCREEN_W, 474, &Mono12, MUTED, "TAP ANYWHERE TO GO BACK");
+  tintRect(0, 0, SCREEN_W, SCREEN_H);
+  displayPush(c->getBuffer());
+}
+#endif
 
 void uiRenderUpdating(const char* version, uint8_t pct, const UiStatus& st) {
   if (!c || !c->getBuffer()) return;

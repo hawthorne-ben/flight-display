@@ -17,6 +17,7 @@
 #include "ground.h"
 #include "ota.h"
 #include "history.h"
+#include "logbook.h"
 #include "logos.h"
 #include "net.h"
 #include "night.h"
@@ -81,7 +82,7 @@ static uint32_t nextFrameMs, frames, frameMsTotal, frameMsMax, framesSlow;  // s
 static uint32_t nextStatusMs = 0;
 // The user button: hold 1 s for the settings QR, 3 s for the setup hotspot,
 // 10 s for factory reset. While held, a screen says what letting go will do.
-enum class Overlay : uint8_t { None, Hold, SettingsLink };
+enum class Overlay : uint8_t { None, Hold, SettingsLink, Stats };
 static Overlay overlay = Overlay::None;
 static uint32_t overlayUntilMs;   // SettingsLink timeout
 static uint32_t buttonDownMs = 0;
@@ -97,6 +98,31 @@ static uint32_t histTouchMs;
 static int8_t slideDir;
 static uint32_t lastTouchMs;   // any gesture: shows the settings gear for a while
 static constexpr uint32_t GEAR_IN_MS = 200, GEAR_SHOW_MS = 8000, GEAR_OUT_MS = 400;
+
+static Stats stats[STAT_RANGES];  // tallied when the stats page opens
+static bool statsLogged;
+static uint8_t statRange = STAT_WEEK;
+
+static void openStats(uint32_t now, const UiStatus& st) {
+  statsLogged = logbookStats(time(nullptr), stats);
+  overlay = Overlay::Stats;
+  overlayUntilMs = now + SETTINGS_QR_MS;
+  uiRenderStats(stats[statRange], statRange, statRange, statsLogged, st);
+}
+
+// Slide the selector's highlight to `to`, easing out, then settle on it.
+static void switchRange(uint8_t to, const UiStatus& st) {
+  const float from = statRange;
+  statRange = to;
+  const uint32_t t0 = millis();
+  for (;;) {
+    float k = (millis() - t0) / 180.0f;
+    if (k >= 1) break;
+    k = 1 - (1 - k) * (1 - k);
+    uiRenderStats(stats[to], to, from + (to - from) * k, statsLogged, st);
+  }
+  uiRenderStats(stats[to], to, to, statsLogged, st);
+}
 
 static uint8_t gearAlpha(uint32_t now) {
   if (!lastTouchMs) return 0;
@@ -135,8 +161,25 @@ static bool handleTouch(uint32_t now, const UiStatus& st) {
       changed = true;
       continue;
     }
+    if (overlay == Overlay::Stats) {  // a tap on the selector picks a range; elsewhere, back
+      if (e.gesture != Gesture::Tap) continue;
+      int r = uiStatsRangeHit(e.x, e.y);
+      if (r >= 0) {
+        overlayUntilMs = now + SETTINGS_QR_MS;
+        if (r != statRange) switchRange((uint8_t)r, st);
+        continue;
+      }
+      overlay = Overlay::None;
+      lastTouchMs = 0;
+      changed = true;
+      continue;
+    }
     if (overlay != Overlay::None) continue;
-    // The gear only takes a tap once it's showing: the first touch reveals it.
+    // The icons only take a tap once they're showing: the first touch reveals them.
+    if (e.gesture == Gesture::Tap && gearAlpha(now) && uiListHit(e.x, e.y)) {
+      openStats(now, st);
+      continue;
+    }
     if (e.gesture == Gesture::Tap && gearAlpha(now) && uiGearHit(e.x, e.y)) {
       overlay = Overlay::SettingsLink;
       overlayUntilMs = now + SETTINGS_QR_MS;
@@ -224,7 +267,7 @@ static bool handleButton(uint32_t now, const UiStatus& st) {
     return false;
   }
   if (!buttonDownMs) {
-    if (overlay == Overlay::SettingsLink && (int32_t)(now - overlayUntilMs) >= 0) {
+    if ((overlay == Overlay::SettingsLink || overlay == Overlay::Stats) && (int32_t)(now - overlayUntilMs) >= 0) {
       overlay = Overlay::None;
       return true;
     }
@@ -269,6 +312,7 @@ void setup() {
 
   logosBegin();
   sceneBegin();
+  logbookBegin();  // after the scene mounts the SD card: past flights come back
   netBegin();
   portalBegin();
   // SNTP starts from the flight task once online (see startClock in flights.cpp).
@@ -285,6 +329,7 @@ void loop() {
   netLoop();
   portalLoop();
   otaLoop(now);
+  logbookLoop(time(nullptr));
 #ifdef OTA_TEST_HANG  // test builds only: a broken release that hangs before it can confirm
   if (now > 6000) for (;;) {}
 #endif

@@ -1,5 +1,6 @@
 #include "flights.h"
 #include "ota.h"
+#include "logbook.h"
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
@@ -727,6 +728,7 @@ static uint32_t pollOnce() {
     failStreak = 0;
     lastOkMs = millis();
     enrich(seenNow, seenCount, false);  // cached details for everything, so the pick can use them
+    logbookObserve(seenNow, seenCount, time(nullptr));  // the month log, for the stats page
     pick(next);
     next.ok = true;
     next.updatedMs = millis();

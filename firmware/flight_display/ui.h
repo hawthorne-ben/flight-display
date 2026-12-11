@@ -4,6 +4,7 @@
 #include <time.h>
 
 #include "flights.h"
+#include "logbook.h"
 #include "net.h"
 
 struct UiStatus {
@@ -45,6 +46,14 @@ void uiSlide(const Snapshot* snap, const UiStatus& st, int8_t dir);
 bool uiPlaneTap(int16_t x, int16_t y, uint32_t nowMs);
 // True if (x, y) is on the card's settings gear (while it's showing).
 bool uiGearHit(int16_t x, int16_t y);
+// ...and on the stats list icon beside it.
+bool uiListHit(int16_t x, int16_t y);
+// Stats page: airlines and aircraft for one range. `sel` is where the range
+// selector's highlight sits (0 day .. 2 month; fractional while it slides).
+// `haveLog` false: no SD card to keep a log on.
+void uiRenderStats(const Stats& s, uint8_t range, float sel, bool haveLog, const UiStatus& st);
+// The range under (x, y) on the stats page's selector, or -1.
+int uiStatsRangeHit(int16_t x, int16_t y);
 // True if (x, y) is on the settings screen's "Change Wi-Fi" button.
 bool uiWifiButtonHit(int16_t x, int16_t y);
 // True if (x, y) is on the "back to live" button shown with a past flight.

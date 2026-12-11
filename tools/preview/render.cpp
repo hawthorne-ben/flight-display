@@ -342,6 +342,36 @@ int main(int argc, char** argv) {
     outName = "26_settings_link.ppm";
     uiRenderSettingsLink(on, st);
   }
+#if CARD_UI
+  {
+    Stats ss{};
+    struct A { const char* op; const char* name; uint32_t rgb, n; } air[] = {
+        {"ASA", "Alaska Airlines", 0x2E7FD9, 412}, {"DAL", "Delta Air Lines", 0xE3263E, 176},
+        {"SWA", "Southwest Airlines", 0xF9B612, 88}, {"UAL", "United Airlines", 0x4C8BF5, 74},
+        {"SKW", "SkyWest Airlines", 0x7FA6D6, 61}, {"AAL", "American Airlines", 0x2F8FE0, 45},
+        {"ACA", "Air Canada", 0xF0283C, 22}};
+    for (auto& x : air) {
+      StatRow& r = ss.airlines[ss.nAirlines++];
+      strcpy(r.op, x.op), strcpy(r.label, x.name), r.count = x.n;
+      r.color = ((x.rgb >> 16 & 0xF8) << 8) | ((x.rgb >> 8 & 0xFC) << 3) | ((x.rgb & 0xFF) >> 3);
+    }
+    struct T { const char* name; uint32_t n; } typ[] = {{"Boeing 737", 521}, {"Embraer 175", 230}, {"Airbus A320", 142},
+                                                         {"Dash 8", 64}, {"Cessna", 41}, {"Boeing 787", 23},
+                                                         {"Helicopter", 19}};
+    for (auto& x : typ) {
+      StatRow& r = ss.types[ss.nTypes++];
+      strcpy(r.label, x.name), r.count = x.n;
+    }
+    ss.total = 1204;
+    outName = "26b_stats_week.ppm";
+    uiRenderStats(ss, STAT_WEEK, STAT_WEEK, true, st);
+    outName = "26c_stats_sliding.ppm";
+    uiRenderStats(ss, STAT_MONTH, 1.55f, true, st);
+    Stats empty{};
+    outName = "26d_stats_empty.ppm";
+    uiRenderStats(empty, STAT_DAY, STAT_DAY, true, st);
+  }
+#endif
   {
     NetInfo m = n;
     m.manual = true;

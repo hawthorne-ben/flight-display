@@ -1,4 +1,5 @@
 #include "history.h"
+#include "logbook.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -37,12 +38,22 @@ void historyNote(const Flight& f, time_t now) {
     }
     return;
   }
+  if (top) logbookSaveShown(*top);  // it's final now
   newest = (newest + 1) % CAP;
   ring[newest] = {f, now, nextId++};
   if (count < CAP) count++;
 }
 
 int historyCount() { return count; }
+
+void historyRestore(const PastFlight& p) {
+  if (!ring) ring = (PastFlight*)calloc(CAP, sizeof(PastFlight));
+  if (!ring) return;
+  newest = (newest + 1) % CAP;
+  ring[newest] = p;
+  ring[newest].id = nextId++;
+  if (count < CAP) count++;
+}
 
 const PastFlight* historyAt(int i) {
   if (i < 0 || i >= count) return nullptr;
