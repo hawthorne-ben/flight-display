@@ -1,0 +1,929 @@
+{
+ "_doc": "Sprite pipeline inputs (docs/sprites_proposal.md). Airframes: one white master each, sized by planeSizeFrac from length/span. Aliases map ADS-B type codes to a master. Liveries: (type, airline ICAO) pairs painted in Stage 2; iata picks the tail/logo reference from assets/logos/src.",
+ "airframes": {
+  "B738": {
+   "name": "Boeing 737-800",
+   "length_m": 39.5,
+   "span_m": 35.9,
+   "geometry": "narrow-body twinjet; two underwing engines with flat-bottomed oval nacelles; blended upturned winglets; conventional low tail; pointed nose with the 737's distinctive cockpit window line",
+   "proxy": {
+    "r": 0.048,
+    "nose": 0.09,
+    "tail": 0.24,
+    "wing": {
+     "y": 0.36,
+     "root": 0.185,
+     "tip": 0.04,
+     "half": 0.453,
+     "sweep": 0.19,
+     "dihedral": 6,
+     "z": "low",
+     "tip_up": 0.06
+    },
+    "engines": {
+     "at": [
+      0.34
+     ],
+     "len": 0.09,
+     "r": 0.027
+    },
+    "fin": {
+     "y": 0.78,
+     "root": 0.16,
+     "tip": 0.06,
+     "h": 0.165,
+     "sweep": 0.13
+    },
+    "stab": {
+     "y": 0.86,
+     "root": 0.1,
+     "tip": 0.04,
+     "half": 0.18,
+     "sweep": 0.08
+    },
+    "windows": 0.0135
+   }
+  },
+  "B748": {
+   "name": "Boeing 747-8 Intercontinental",
+   "length_m": 76.3,
+   "span_m": 68.4,
+   "geometry": "very long four-engine jumbo jet; unmistakable raised upper-deck hump: the top of the forward fuselage bulges up into a second deck from the cockpit back to just behind the wing's leading edge, so the nose section is clearly taller than the rest of the fuselage; four underwing engines; raked swept wingtips with no winglets; 37.5 degree wing sweep",
+   "proxy": {
+    "r": 0.043,
+    "nose": 0.09,
+    "tail": 0.22,
+    "hump": [
+     0.01,
+     0.36,
+     0.034
+    ],
+    "wing": {
+     "y": 0.33,
+     "root": 0.205,
+     "tip": 0.05,
+     "half": 0.448,
+     "sweep": 0.34,
+     "dihedral": 7,
+     "z": "low",
+     "tip_up": 0
+    },
+    "engines": {
+     "at": [
+      0.37,
+      0.68
+     ],
+     "len": 0.075,
+     "r": 0.022
+    },
+    "fin": {
+     "y": 0.79,
+     "root": 0.14,
+     "tip": 0.05,
+     "h": 0.15,
+     "sweep": 0.12
+    },
+    "stab": {
+     "y": 0.86,
+     "root": 0.09,
+     "tip": 0.03,
+     "half": 0.15,
+     "sweep": 0.09
+    },
+    "windows": 0.0085
+   }
+  },
+  "B77W": {
+   "name": "Boeing 777-300ER",
+   "length_m": 73.9,
+   "span_m": 64.8,
+   "geometry": "very long wide-body twinjet; two very large round underwing engines; long swept wings that end in a smooth swept-back point (raked wingtip): absolutely no upturned winglets anywhere; long fuselage with a round nose",
+   "proxy": {
+    "r": 0.042,
+    "nose": 0.07,
+    "tail": 0.22,
+    "wing": {
+     "y": 0.36,
+     "root": 0.19,
+     "tip": 0.035,
+     "half": 0.438,
+     "sweep": 0.27,
+     "dihedral": 6,
+     "z": "low",
+     "tip_up": 0
+    },
+    "engines": {
+     "at": [
+      0.32
+     ],
+     "len": 0.1,
+     "r": 0.029
+    },
+    "fin": {
+     "y": 0.8,
+     "root": 0.14,
+     "tip": 0.05,
+     "h": 0.12,
+     "sweep": 0.1
+    },
+    "stab": {
+     "y": 0.87,
+     "root": 0.09,
+     "tip": 0.03,
+     "half": 0.15,
+     "sweep": 0.08
+    },
+    "windows": 0.0072
+   }
+  },
+  "B789": {
+   "name": "Boeing 787-9",
+   "length_m": 62.8,
+   "span_m": 60.1,
+   "geometry": "wide-body twinjet; smooth rounded nose with four large cockpit windows; two large underwing engines with serrated chevron exhaust edges; long, slender, gently upswept raked wings with no winglets",
+   "proxy": {
+    "r": 0.047,
+    "nose": 0.08,
+    "tail": 0.23,
+    "wing": {
+     "y": 0.36,
+     "root": 0.18,
+     "tip": 0.035,
+     "half": 0.478,
+     "sweep": 0.25,
+     "dihedral": 8,
+     "z": "low",
+     "tip_up": 0
+    },
+    "engines": {
+     "at": [
+      0.33
+     ],
+     "len": 0.1,
+     "r": 0.033
+    },
+    "fin": {
+     "y": 0.79,
+     "root": 0.15,
+     "tip": 0.05,
+     "h": 0.14,
+     "sweep": 0.11
+    },
+    "stab": {
+     "y": 0.87,
+     "root": 0.1,
+     "tip": 0.03,
+     "half": 0.16,
+     "sweep": 0.08
+    },
+    "windows": 0.0085
+   }
+  },
+  "A320": {
+   "name": "Airbus A320",
+   "length_m": 37.6,
+   "span_m": 35.8,
+   "geometry": "narrow-body twinjet; two round underwing engines; tall upturned sharklet wingtips; rounded Airbus nose; conventional low tail",
+   "proxy": {
+    "r": 0.053,
+    "nose": 0.09,
+    "tail": 0.24,
+    "wing": {
+     "y": 0.37,
+     "root": 0.19,
+     "tip": 0.045,
+     "half": 0.476,
+     "sweep": 0.17,
+     "dihedral": 5,
+     "z": "low",
+     "tip_up": 0.065
+    },
+    "engines": {
+     "at": [
+      0.34
+     ],
+     "len": 0.11,
+     "r": 0.03
+    },
+    "fin": {
+     "y": 0.77,
+     "root": 0.17,
+     "tip": 0.07,
+     "h": 0.17,
+     "sweep": 0.12
+    },
+    "stab": {
+     "y": 0.85,
+     "root": 0.11,
+     "tip": 0.04,
+     "half": 0.17,
+     "sweep": 0.08
+    },
+    "windows": 0.014
+   }
+  },
+  "A359": {
+   "name": "Airbus A350-900",
+   "length_m": 66.8,
+   "span_m": 64.8,
+   "geometry": "wide-body twinjet; dark-framed 'raccoon mask' cockpit windows; two large underwing engines; long wings with smoothly curved upswept tips; conventional tail",
+   "proxy": {
+    "r": 0.045,
+    "nose": 0.08,
+    "tail": 0.23,
+    "wing": {
+     "y": 0.36,
+     "root": 0.19,
+     "tip": 0.035,
+     "half": 0.485,
+     "sweep": 0.25,
+     "dihedral": 6,
+     "z": "low",
+     "tip_up": 0.04
+    },
+    "engines": {
+     "at": [
+      0.33
+     ],
+     "len": 0.1,
+     "r": 0.033
+    },
+    "fin": {
+     "y": 0.78,
+     "root": 0.15,
+     "tip": 0.05,
+     "h": 0.14,
+     "sweep": 0.11
+    },
+    "stab": {
+     "y": 0.87,
+     "root": 0.1,
+     "tip": 0.035,
+     "half": 0.15,
+     "sweep": 0.08
+    },
+    "windows": 0.008
+   }
+  },
+  "E175": {
+   "name": "Embraer E175",
+   "length_m": 31.7,
+   "span_m": 26.0,
+   "geometry": "regional twinjet; two underwing engines; small winglets; slim fuselage; conventional low tail",
+   "proxy": {
+    "r": 0.047,
+    "nose": 0.09,
+    "tail": 0.25,
+    "wing": {
+     "y": 0.4,
+     "root": 0.17,
+     "tip": 0.05,
+     "half": 0.41,
+     "sweep": 0.13,
+     "dihedral": 5,
+     "z": "low",
+     "tip_up": 0.05
+    },
+    "engines": {
+     "at": [
+      0.32
+     ],
+     "len": 0.11,
+     "r": 0.03
+    },
+    "fin": {
+     "y": 0.76,
+     "root": 0.17,
+     "tip": 0.07,
+     "h": 0.19,
+     "sweep": 0.13
+    },
+    "stab": {
+     "y": 0.86,
+     "root": 0.1,
+     "tip": 0.04,
+     "half": 0.17,
+     "sweep": 0.08
+    },
+    "windows": 0.016
+   }
+  },
+  "DH8D": {
+   "name": "De Havilland Canada Dash 8-400",
+   "length_m": 32.8,
+   "span_m": 28.4,
+   "geometry": "regional turboprop; high straight wing on top of the fuselage; two turboprop engines with large six-blade propellers hanging under the wing; tall T-tail; long slim fuselage",
+   "proxy": {
+    "r": 0.041,
+    "nose": 0.08,
+    "tail": 0.25,
+    "wing": {
+     "y": 0.38,
+     "root": 0.095,
+     "tip": 0.05,
+     "half": 0.433,
+     "sweep": 0.02,
+     "dihedral": 1,
+     "z": "high",
+     "tip_up": 0
+    },
+    "engines": {
+     "at": [
+      0.27
+     ],
+     "len": 0.14,
+     "r": 0.022,
+     "prop": 0.0625,
+     "blades": 6
+    },
+    "fin": {
+     "y": 0.78,
+     "root": 0.17,
+     "tip": 0.11,
+     "h": 0.22,
+     "sweep": 0.1
+    },
+    "stab": {
+     "y": 0.0,
+     "root": 0.09,
+     "tip": 0.05,
+     "half": 0.12,
+     "sweep": 0.03,
+     "ttail": true
+    },
+    "windows": 0.016
+   }
+  },
+  "C172": {
+   "name": "Cessna 172",
+   "length_m": 8.3,
+   "span_m": 11.0,
+   "geometry": "small single-engine light aircraft; high straight wing braced by struts; single propeller on the nose; fixed tricycle landing gear; small conventional tail",
+   "proxy": {
+    "r": 0.07,
+    "nose": 0.12,
+    "tail": 0.55,
+    "wing": {
+     "y": 0.25,
+     "root": 0.18,
+     "tip": 0.18,
+     "half": 0.66,
+     "sweep": 0,
+     "dihedral": 2,
+     "z": "high",
+     "tip_up": 0,
+     "struts": 0.55
+    },
+    "engines": {
+     "at": [],
+     "len": 0,
+     "r": 0,
+     "nose_prop": 0.115,
+     "blades": 2
+    },
+    "fin": {
+     "y": 0.8,
+     "root": 0.15,
+     "tip": 0.08,
+     "h": 0.16,
+     "sweep": 0.1
+    },
+    "stab": {
+     "y": 0.85,
+     "root": 0.12,
+     "tip": 0.08,
+     "half": 0.21,
+     "sweep": 0.02
+    },
+    "windows": 0,
+    "cabin": [
+     0.17,
+     0.4
+    ]
+   }
+  },
+  "HELI": {
+   "name": "light twin-engine helicopter (EC135 class)",
+   "length_m": 12.2,
+   "span_m": 10.2,
+   "geometry": "light helicopter; four-blade main rotor drawn as four thin solid grey blades, no blur, no translucent disc; enclosed fenestron tail rotor in the tail fin; skid landing gear",
+   "proxy": {
+    "heli": true,
+    "r": 0.11,
+    "rotor": 0.42,
+    "blades": 4
+   }
+  },
+  "A388": {
+   "name": "Airbus A380-800",
+   "length_m": 72.7,
+   "span_m": 79.8,
+   "geometry": "the largest airliner: a full-length double-deck fuselage, so the whole body is tall and oval from nose to tail with two full rows of windows end to end (not a hump like the 747); blunt rounded nose with the cockpit low, between the two decks; very large, broad wing with a deep root chord and small wingtip fences (not winglets); four underwing engines; tall swept fin",
+   "proxy": {
+    "r": 0.05,
+    "nose": 0.08,
+    "tail": 0.2,
+    "hump": [
+     0.03,
+     0.86,
+     0.022
+    ],
+    "wing": {
+     "y": 0.36,
+     "root": 0.25,
+     "tip": 0.06,
+     "half": 0.55,
+     "sweep": 0.33,
+     "dihedral": 5,
+     "z": "low",
+     "tip_up": 0.02
+    },
+    "engines": {
+     "at": [
+      0.31,
+      0.57
+     ],
+     "len": 0.08,
+     "r": 0.026
+    },
+    "fin": {
+     "y": 0.77,
+     "root": 0.18,
+     "tip": 0.06,
+     "h": 0.17,
+     "sweep": 0.13
+    },
+    "stab": {
+     "y": 0.86,
+     "root": 0.11,
+     "tip": 0.04,
+     "half": 0.2,
+     "sweep": 0.1
+    },
+    "windows": 0.0085
+   }
+  }
+ },
+ "aliases": {
+  "B737": "B738",
+  "B739": "B738",
+  "B38M": "B738",
+  "B39M": "B738",
+  "B3XM": "B738",
+  "B744": "B748",
+  "B77L": "B77W",
+  "B772": "B77W",
+  "B788": "B789",
+  "B78X": "B789",
+  "A319": "A320",
+  "A321": "A320",
+  "A20N": "A320",
+  "A21N": "A320",
+  "A35K": "A359",
+  "E75L": "E175",
+  "E75S": "E175",
+  "E170": "E175",
+  "C152": "C172",
+  "EC35": "HELI",
+  "EC45": "HELI",
+  "AS50": "HELI",
+  "R44": "HELI"
+ },
+ "liveries": [
+  {
+   "type": "B738",
+   "icao": "ASA",
+   "iata": "AS",
+   "airline": "Alaska Airlines",
+   "description": "white fuselage; navy-blue tail fin with the smiling face of an Alaska Native man in a fur-trimmed parka hood, framed by teal and green aurora swooshes that sweep from the fin down onto the rear fuselage; 'Alaska' in dark-blue script lettering on the forward fuselage; white engine nacelles with teal and green aurora accent stripes; white belly"
+  },
+  {
+   "type": "E175",
+   "icao": "ASA",
+   "iata": "AS",
+   "airline": "Alaska Airlines",
+   "description": "Midnight blue tail fin dominated by a large, centered white smiling Alaska Native face encircled by vibrant green and light blue halo rings extending onto the tailcone; solid white fuselage without cheatlines or belly color; navy blue script \"Alaska\" titles on the forward upper fuselage above the windows; solid white engine nacelles; angled winglets banded in navy, teal, and green"
+  },
+  {
+   "type": "A320",
+   "icao": "DAL",
+   "iata": "DL",
+   "airline": "Delta Air Lines",
+   "description": "white upper fuselage and a dark navy-blue lower fuselage and belly, divided by a smooth line below the windows; navy-blue tail fin with the large red 3D widget (triangle) logo; 'DELTA' in navy capitals with the small red widget on the forward upper fuselage; dark navy engine nacelles"
+  },
+  {
+   "type": "B738",
+   "icao": "DAL",
+   "iata": "DL",
+   "airline": "Delta Air Lines",
+   "description": "Tail fin is solid dark navy blue with a large, faceted two-tone red widget emblem cropped along the upper leading edge; fuselage is white with a sweeping dark blue underside and no cheatline; titles feature a small red widget followed by bold dark blue capital \u201cDELTA\u201d above the forward windows; engine nacelles and winglets are dark blue; large white \u201cDELTA\u201d lettering marks the belly"
+  },
+  {
+   "type": "E175",
+   "icao": "DAL",
+   "iata": "DL",
+   "airline": "Delta Air Lines",
+   "description": "Dark navy blue tail fin featuring a large, centered red 3D widget; solid white upper fuselage with a curved dark navy blue belly and no cheatline; dark navy blue \"DELTA CONNECTION\" titles positioned forward above the windows, preceded by a small red widget; dark navy blue engine nacelles; dark navy blue winglets and a large white Delta belly logo"
+  },
+  {
+   "type": "B738",
+   "icao": "UAL",
+   "iata": "UA",
+   "airline": "United Airlines",
+   "description": "Tail fin features gradient shades of blue with an oversized sky-blue globe emblem centered across the fin; fuselage is white on top with a light Runway Gray belly, separated by a swooping dark-blue cheatline; titles display large blue uppercase \"UNITED\" on the forward fuselage above the windows; engine nacelles are solid vibrant blue; wingtips feature matching blue split-scimitar winglets"
+  },
+  {
+   "type": "A320",
+   "icao": "UAL",
+   "iata": "UA",
+   "airline": "United Airlines",
+   "description": "Tail fin features a blue gradient with a large, cropped sky-blue wireframe globe centered; fuselage is white above a light gray belly, separated by a sweeping dark blue swoop; oversized bold blue \"UNITED\" titles span the forward fuselage across the window line; engine nacelles and wingtips are blue; tagline \"Connecting people. Uniting the world.\" appears near the forward boarding door"
+  },
+  {
+   "type": "E175",
+   "icao": "UAL",
+   "iata": "UA",
+   "airline": "United Airlines",
+   "description": "Tail fin displays a dark-to-light blue gradient featuring an oversized, edge-cropped sky-blue wireframe globe; fuselage has a white upper body, a light-gray belly, and a swooping blue cheatline along the lower side; forward upper fuselage bears large dark-blue \"UNITED EXPRESS\" titles; engine nacelles are solid blue; winglets are painted matching blue"
+  },
+  {
+   "type": "B738",
+   "icao": "AAL",
+   "iata": "AA",
+   "airline": "American Airlines",
+   "description": "Vertical stabilizer fully covered in stylized diagonal red, white, and blue American flag stripes; light silver-grey mica fuselage with no cheatline or contrasting belly; forward upper fuselage features large dark-grey \"American\" titles preceded by the red, white, and blue stylized eagle symbol; matching silver-grey engine nacelles; winglets decorated with the red, white, and blue flag stripes"
+  },
+  {
+   "type": "A320",
+   "icao": "AAL",
+   "iata": "AA",
+   "airline": "American Airlines",
+   "description": "Entire tail fin is fully covered in a stylized American flag design of alternating red, white, and blue stripes; fuselage is uniform mica silver-gray with no cheatlines or belly color; titles consist of dark-gray \"American\" lettering along the forward upper fuselage; a distinctive abstract red, white, and blue eagle flight symbol precedes the name; engine nacelles are matching silver-gray"
+  },
+  {
+   "type": "E175",
+   "icao": "AAL",
+   "iata": "AA",
+   "airline": "American Airlines",
+   "description": "Fuselage is solid metallic silver-gray with no cheatline or contrasting belly; tail fin is fully covered in a stylized American flag pattern of red, white, and blue stripes without a separate emblem; forward fuselage features the red-and-blue \"Flight Symbol\"; \"American Eagle\" titles appear in dark slate gray above forward cabin windows; engine nacelles match fuselage silver-gray; distinctive full-bleed flag fin and forward oneworld logo"
+  },
+  {
+   "type": "B738",
+   "icao": "SWA",
+   "iata": "WN",
+   "airline": "Southwest Airlines",
+   "description": "Tail fin features diagonal bands of blue, red, and yellow separated by silver pinstripes, with no emblem; fuselage is solid deep blue with no cheatline; titles display large white \u201cSouthwest\u201d across the forward fuselage; engine nacelles are deep blue; belly distinctively features a large tricolor striped heart emblem visible from below"
+  },
+  {
+   "type": "A320",
+   "icao": "JBU",
+   "iata": "B6",
+   "airline": "JetBlue Airways",
+   "description": "Tail fin features full-bleed geometric patterns in shades of blue and white extending onto the aft fuselage; fuselage is solid royal blue with no cheatline and a patterned belly; titles are large white lowercase \"jetBlue\" on the forward upper fuselage; engine nacelles are solid matching blue; wingtips carry matching tail patterns, and a unique pun name sits below the cockpit"
+  },
+  {
+   "type": "A320",
+   "icao": "FFT",
+   "iata": "F9",
+   "airline": "Frontier Airlines",
+   "description": "Tail fin features a full-bleed photo of a unique named animal extending onto the aft fuselage; fuselage and belly are solid white; a dark green arrow cheatline runs horizontally along the lower fuselage; large dark green titles read \"FRONTIER\" with a stylized retro \"F\" across the forward fuselage; engine nacelles are plain white; distinctive elements include the animal's name under cockpit windows and green sharklets"
+  },
+  {
+   "type": "A320",
+   "icao": "NKS",
+   "iata": "NK",
+   "airline": "Spirit Airlines",
+   "description": "Bright taxi-yellow fuselage and belly with no cheatlines; solid yellow tail fin featuring a large black lowercase \"spirit\" wordmark angled upward; large black lowercase \"spirit\" titles in a sketch-style font across the forward fuselage; bright yellow engine nacelles with black \"spirit.com\" lettering; yellow sharklets and an unmistakable, uniform black-and-yellow scheme"
+  },
+  {
+   "type": "A320",
+   "icao": "AAY",
+   "iata": "G4",
+   "airline": "Allegiant Air",
+   "description": "Tail fin is dark blue featuring a large yellow and orange sunburst covering most of the fin and base; fuselage is white with a dark blue belly and sweeping orange and yellow ribbons curving up toward the tail; titles are lowercase dark blue \"allegiant\" placed forward above the windows with a sunburst dotting the \"i\"; engine nacelles are dark blue; sharklets are dark blue with sunburst accents"
+  },
+  {
+   "type": "B738",
+   "icao": "SCX",
+   "iata": "SY",
+   "airline": "Sun Country Airlines",
+   "description": "Tail fin is bright orange featuring a large navy-blue disc centered with the white compass-sundial emblem and subtle topographic contours; fuselage is white with an aft sweeping navy-blue belly and orange swoops rising toward the empennage; forward upper fuselage displays bold navy-blue lowercase \"sun country\" titles; engine nacelles are bright orange; winglets are navy blue with distinctive topographic lake-depth contours"
+  },
+  {
+   "type": "A320",
+   "icao": "ACA",
+   "iata": "AC",
+   "airline": "Air Canada",
+   "description": "Solid black tail fin featuring a large red maple leaf roundel centered on each side; chalk-white upper fuselage with a solid black belly and no cheatline; black uppercase \"AIR CANADA\" titles on the forward fuselage above the window line, accompanied by a small red roundel below; all-black engine nacelles; distinctive black \"raccoon mask\" framing the cockpit windshield"
+  },
+  {
+   "type": "DH8D",
+   "icao": "ACA",
+   "iata": "AC",
+   "airline": "Air Canada",
+   "description": "Tail fin is solid black featuring a large, centered red maple leaf rondelle; fuselage is white with a solid black belly and no cheatline; titles read \"AIR CANADA EXPRESS\" in black forward above the passenger windows; engine nacelles are white; a distinctive black mask frames the cockpit windows; a red rondelle appears below the forward windows"
+  },
+  {
+   "type": "B738",
+   "icao": "WJA",
+   "iata": "WS",
+   "airline": "WestJet",
+   "description": "Tail fin is dark navy featuring an oversized stylized geometric maple leaf in teal, blue, and white spanning the fin; fuselage is white with no cheatline, accented by sweeping navy and teal stripes around the aft belly; forward titles read \u201cWESTJET\u201d in dark navy above the windows beside a small maple leaf logo; engine nacelles are plain white; split-scimitar winglets are finished in teal and navy"
+  },
+  {
+   "type": "DH8D",
+   "icao": "WJA",
+   "iata": "WS",
+   "airline": "WestJet",
+   "description": "Dark navy blue tail fin featuring a large stylized geometric maple leaf in teal and cyan angled forward; all-white fuselage with a plain white belly and no cheatline; the tail's navy blue extends diagonally onto the lower aft fuselage; bold navy blue \u201cWESTJET\u201d titles along the forward upper fuselage; all-white engine nacelles; small Canadian flag beside the titles"
+  },
+  {
+   "type": "E175",
+   "icao": "POE",
+   "iata": "PD",
+   "airline": "Porter Airlines",
+   "description": "Tail fin is dark navy blue covered entirely in a repeating diagonal pattern of the lowercase word \u201cporter\u201d in white; fuselage is solid white with no cheatline or belly colour; titles read lowercase \u201cporter\u201d in dark navy blue, placed forward above the passenger windows; engine nacelles are solid white; wingtips are navy blue matching the tail's repeating text pattern, with a small Canadian flag aft"
+  },
+  {
+   "type": "A320",
+   "icao": "TSC",
+   "iata": "TS",
+   "airline": "Air Transat",
+   "description": "Tail fin is light blue fading to navy at the base, bearing a large centered white star inside a curved ring; fuselage is white with a sweeping silver band separating a gradient-blue aft section and navy belly; dark blue \u201cAir Transat\u201d titles sit above the forward windows; engine nacelles are solid white; blue winglets feature a small white star"
+  },
+  {
+   "type": "B738",
+   "icao": "FLE",
+   "iata": "F8",
+   "airline": "Flair Airlines",
+   "description": "Tail fin is solid black featuring a large, centered white lowercase \"flair\" wordmark with an acid-green dot; fuselage has a white upper section and a bright acid-green belly without a cheatline; titles display bold lowercase black \"flair\" forward on the upper fuselage; engine nacelles are solid black; black blended winglets feature acid-green accents"
+  },
+  {
+   "type": "B738",
+   "icao": "AMX",
+   "iata": "AM",
+   "airline": "Aeromexico",
+   "description": "Tail fin: dark navy blue sweeping down onto the aft fuselage, bearing a large white redesigned Caballero \u00c1guila emblem centered; Fuselage: clean white body with dark navy lower aft belly trimmed in vibrant magenta-pink strokes, no cheatline; Titles: uppercase \"AEROMEXICO\" in dark navy blue on the forward upper fuselage; Engines: dark navy blue nacelles with pink curved accents; Distinctive: dark navy winglets and Mexican flag by forward door"
+  },
+  {
+   "type": "A320",
+   "icao": "VOI",
+   "iata": "Y4",
+   "airline": "Volaris",
+   "description": "Tail fin is solid black with a large centered pixelated star of multicolored squares (magenta, cyan, green, and white) above small white \"volaris\" lettering; fuselage is plain all-white with no cheatline or colored belly; titles are large lowercase black \"volaris\" across the forward fuselage; engine nacelles are solid purple/magenta; winglets are black bearing the pixel star emblem with a Mexican flag on the rear fuselage"
+  },
+  {
+   "type": "A320",
+   "icao": "VIV",
+   "iata": "VB",
+   "airline": "Viva Aerobus",
+   "description": "Solid bright green tail fin with a central emblem of three circular dots in green, white, and red; all-white fuselage with no cheatline or belly color; forward upper fuselage titles \"vivaAerobus\" with \"viva\" in bright green and \"aerobus\" in gray; bright red engine nacelles; distinctive matching green sharklets and a small Mexican flag beside the rear registration"
+  },
+  {
+   "type": "A359",
+   "icao": "BAW",
+   "iata": "BA",
+   "airline": "British Airways",
+   "description": "white upper fuselage and a midnight-blue lower fuselage and belly; the red and blue speedmarque ribbon emblem above the windows on the forward fuselage; tail fin painted with the waving Union flag design in red, white and dark blue; 'BRITISH AIRWAYS' in dark-blue capitals below the windows on the forward fuselage; dark-blue engine nacelles"
+  },
+  {
+   "type": "B789",
+   "icao": "VIR",
+   "iata": "VS",
+   "airline": "Virgin Atlantic",
+   "description": "Tail fin is metallic candy-apple red featuring a large diagonal white Virgin script logo; fuselage is pearlescent white with a metallic aubergine belly and no cheatline; billboard titles read \u201cVirgin Atlantic\u201d in aubergine along the forward-to-mid fuselage; engine nacelles are metallic red with white logos; distinctive features include metallic red raked wingtips and a Flying Lady emblem carrying a Union Jack under the cockpit"
+  },
+  {
+   "type": "B748",
+   "icao": "DLH",
+   "iata": "LH",
+   "airline": "Lufthansa",
+   "description": "white fuselage with no cheatline; dark navy-blue tail fin carrying a white ring with the flying crane inside; the navy of the fin continues down and wraps around the underside of the rear fuselage; white horizontal tailplanes; dark navy 'Lufthansa' titles on the forward upper fuselage; white engine nacelles; white wings and belly"
+  },
+  {
+   "type": "A359",
+   "icao": "AFR",
+   "iata": "AF",
+   "airline": "Air France",
+   "description": "White tail fin with three navy-blue vertical stripes and a trailing red stripe, topped by tiny European stars; all-white fuselage with no cheatline and a plain white belly; large navy-blue \"AIRFRANCE\" titles forward above the windows, followed by a red accent slash; all-white engine nacelles featuring a blue winged-seahorse emblem; black cockpit window \"mask\"; navy-blue winglets bearing the white winged-seahorse logo"
+  },
+  {
+   "type": "B789",
+   "icao": "KLM",
+   "iata": "KL",
+   "airline": "KLM",
+   "description": "Tail fin is sky blue with a large white KLM crown logo centered; fuselage has a sky-blue upper half and light-grey/white lower belly, separated by a thin dark-blue cheatline; cheatline swoops downward beneath the nose, leaving an entirely sky-blue radome; forward upper fuselage carries white \"KLM\" and \"Royal Dutch Airlines\" titles; engine nacelles are light grey/white"
+  },
+  {
+   "type": "B738",
+   "icao": "ICE",
+   "iata": "FI",
+   "airline": "Icelandair",
+   "description": "Tail fin is midnight blue featuring a prominent white stylized wing emblem and a vivid accent stripe (sky blue, magenta, yellow, green, or boreal blue) along the leading edge; fuselage is plain all-white with no cheatline or belly colour; titles are large midnight blue uppercase \"ICELANDAIR\" across the forward fuselage; engine nacelles are solid midnight blue; winglets feature the matching tail accent color"
+  },
+  {
+   "type": "A320",
+   "icao": "CFG",
+   "iata": "DE",
+   "airline": "Condor",
+   "description": "Tail fin features broad vertical stripes alternating white and one theme colour (yellow, blue, red, green, or beige) with a small dark-grey circular Condor emblem near the top; fuselage is wrapped in matching vertical stripes without cheatline or contrasting belly; titles display lowercase \u201ccondor\u201d in dark grey on the forward fuselage; engine nacelles are solid white; distinctive vertical stripes also extend to the winglets"
+  },
+  {
+   "type": "A320",
+   "icao": "EIN",
+   "iata": "EI",
+   "airline": "Aer Lingus",
+   "description": "Teal tail fin bearing a large, forward-tilted light-green shamrock centered on the fin; all-white fuselage with a sweeping teal underbelly curving up to the tail; no cheatline; large teal \u201cAer Lingus\u201d titles with a shamrock icon along the forward fuselage above the windows; solid teal engine nacelles; teal wingtips with an interior shamrock and a small shamrock beside the main boarding door"
+  },
+  {
+   "type": "B77W",
+   "icao": "THY",
+   "iata": "TK",
+   "airline": "Turkish Airlines",
+   "description": "Solid red vertical tail fin with a centered large white circle enclosing the red stylized wild goose emblem; all-white fuselage with a light grey belly and no cheatline; dark blue uppercase \"TURKISH AIRLINES\" titles along the upper forward fuselage; plain white engine nacelles; Turkish flag near the aft registration; faint grey tulip motif sweeping across the rear fuselage"
+  },
+  {
+   "type": "B77W",
+   "icao": "UAE",
+   "iata": "EK",
+   "airline": "Emirates",
+   "description": "Tail fin is entirely covered by a dynamic 3D UAE flag in flowing red, green, white, and black stripes trailing onto the tailcone; fuselage is all-white with no cheatlines and a red belly displaying white \"Emirates\" lettering; bold gold \"Emirates\" titles span the forward fuselage below gold Arabic script; engine nacelles are plain white; raked wingtips are red externally with white Arabic calligraphy"
+  },
+  {
+   "type": "B77W",
+   "icao": "QTR",
+   "iata": "QR",
+   "airline": "Qatar Airways",
+   "description": "Tail fin is light grey, dominated by an oversized burgundy Arabian oryx head extending onto the rear fuselage; fuselage is pearlescent light grey without cheatlines, featuring a grey belly with a large maroon oryx; titles feature bold maroon 'QATAR' and grey Arabic script on the forward fuselage; engine nacelles are light grey; a distinctive circular oneworld logo sits behind the cockpit"
+  },
+  {
+   "type": "A359",
+   "icao": "CPA",
+   "iata": "CX",
+   "airline": "Cathay Pacific",
+   "description": "Tail fin is solid jade green with an oversized white brushwing emblem extending off the trailing edge; fuselage is pure white with a light grey belly, a faint grey lower cheatline, and a small green brushwing behind the cockpit; dark green uppercase 'CATHAY PACIFIC' titles sit above the forward windows; engine nacelles are white; distinctive black cockpit 'raccoon mask' and green winglets with the white brushwing emblem"
+  },
+  {
+   "type": "B789",
+   "icao": "ANA",
+   "iata": "NH",
+   "airline": "All Nippon Airways",
+   "description": "Dark blue tail fin with a light blue lower diagonal wedge, featuring a large white slanted \"ANA\" logo near the top; white upper fuselage with a light gray belly, separated by two-tone blue cheatlines sweeping upward into the tail; bold dark blue \"ANA\" titles forward of the wing with \"Inspiration of JAPAN\" along the window line; plain white engine nacelles with silver intake lips; small Japanese flag aft"
+  },
+  {
+   "type": "B789",
+   "icao": "JAL",
+   "iata": "JL",
+   "airline": "Japan Airlines",
+   "description": "all-white fuselage, belly and engines; white tail fin with the red circular crane emblem (tsurumaru), moderately sized and centred on the upper part of the fin; 'JAPAN AIRLINES' titles in dark grey on the forward upper fuselage ahead of the wing, with a small Japanese flag beside them; no other colour on the body"
+  },
+  {
+   "type": "B77W",
+   "icao": "KAL",
+   "iata": "KE",
+   "airline": "Korean Air",
+   "description": "Tail fin: metallic sky blue with a large, centered monochromatic dark blue Taegeuk emblem; fuselage: metallic sky blue upper half and white belly, separated by a smooth sweeping curve without a cheatline; titles: bold dark blue uppercase \u201cKOREAN\u201d on the forward upper fuselage; engine nacelles: solid white; distinctive: minimalist two-tone styling completely eliminating the classic red accents and silver stripe"
+  },
+  {
+   "type": "A359",
+   "icao": "AAR",
+   "iata": "OZ",
+   "airline": "Asiana Airlines",
+   "description": "Tail fin: dark grey fin dominated by large overlapping curved red, yellow, and blue petals, with a beige swath sweeping onto the aft fuselage; fuselage: solid warm off-white with no cheatline or belly accent; titles: dark grey uppercase \"ASIANA AIRLINES\" forward above the window line; engine nacelles: matching off-white; distinctive accents: black \"raccoon mask\" cockpit window trim and winglets repeating the colorful tail design"
+  },
+  {
+   "type": "B77W",
+   "icao": "EVA",
+   "iata": "BR",
+   "airline": "EVA Air",
+   "description": "Tail fin is dark green with a large orange Evergreen compass-rose globe emblem near the top; fuselage has a white upper section and a dark green belly sweeping upward toward the tail; a dynamic curved orange cheatline separates the white and green; titles display dark green \"EVA AIR\" along the forward upper fuselage; engine nacelles are white; raked wingtips are dark green"
+  },
+  {
+   "type": "A359",
+   "icao": "CAL",
+   "iata": "CI",
+   "airline": "China Airlines",
+   "description": "Tail fin features a soft lavender-blue gradient fading to white at the base, bearing a large centered pink plum blossom; fuselage is pearlescent white with a light-grey belly and sweeping blue-and-purple brushstrokes under the nose; dark blue \u201cCHINA AIRLINES\u201d titles and red Chinese calligraphy sit along the forward fuselage; engine nacelles are solid white; distinctive black cockpit \u201craccoon mask\u201d and blue winglets"
+  },
+  {
+   "type": "A359",
+   "icao": "SIA",
+   "iata": "SQ",
+   "airline": "Singapore Airlines",
+   "description": "Tail fin is midnight blue with a large golden bird emblem across the upper half and blue-and-gold stripes at the base; fuselage and belly are white, divided by a dark blue window cheatline edged in gold; uppercase navy blue \"SINGAPORE AIRLINES\" titles sit forward above the windows; engine nacelles are white; distinctive black cockpit \"bandit mask\" and dark blue curved winglets"
+  },
+  {
+   "type": "A359",
+   "icao": "SJX",
+   "iata": "JX",
+   "airline": "Starlux Airlines",
+   "description": "Tail fin is obsidian grey featuring a large gold compass-star emblem centered near the top; fuselage has a white upper section and pebble-grey belly, separated by sweeping earthy-gold and dark cheatlines rising aft; forward titles display \u201cSTARLUX\u201d in bold dark grey above the window line; engine nacelles are pebble grey; distinctive black cockpit raccoon-mask and gold-and-grey wingtips complete the scheme"
+  },
+  {
+   "type": "B789",
+   "icao": "CHH",
+   "iata": "HU",
+   "airline": "Hainan Airlines",
+   "description": "Red tail fin featuring a large golden-yellow emblem (stylized roc wings encircling a pearl) centered on both sides; all-white fuselage and belly with flowing red and yellow ribbon stripes sweeping up the aft body into the tail; red titles reading \u201c\u6d77\u5357\u822a\u7a7a\u201d and \u201cHAINAN AIRLINES\u201d along the upper forward fuselage; solid white engine nacelles; distinctive dynamic red-and-gold ribbon flourish and white raked wingtips"
+  },
+  {
+   "type": "B77W",
+   "icao": "FDX",
+   "iata": "FX",
+   "airline": "FedEx Express",
+   "description": "FedEx operates the 777F, not the 777-300ER; tail fin is solid purple with a large centered \"FedEx\" logo (white \"Fed\", bright orange \"Ex\"); fuselage is gloss white with a light gray belly and no cheatline; forward fuselage titles display \"FedEx Express\" (purple \"Fed\", orange \"Ex\", small purple \"Express\"); engine nacelles are plain white; distinctive elements include \"The World On Time\" slogan and an employee child's name near the cockpit"
+  },
+  {
+   "type": "B748",
+   "icao": "UPS",
+   "iata": "5X",
+   "airline": "UPS Airlines",
+   "description": "Dark brown tail fin with a large gold-and-brown UPS shield emblem centered near the top; white forward fuselage and belly; dark brown upper aft fuselage bordered beneath by a sweeping curved gold cheatline; brown \"Worldwide Services\" titles on the upper forward fuselage; white engine nacelles; small UPS shield emblem painted beside the nose"
+  },
+  {
+   "type": "B748",
+   "icao": "GTI",
+   "iata": "5Y",
+   "airline": "Atlas Air",
+   "description": "Tail fin is dark navy blue with a large golden emblem of the Titan Atlas carrying a globe centered on the fin; fuselage and belly are solid white with no cheatline; bold dark blue \"ATLAS AIR\" block titles are positioned along the forward upper fuselage; engine nacelles are plain white; the design features a prominent gold-and-navy tail contrasting against the all-white airframe"
+  },
+  {
+   "type": "B738",
+   "icao": "DFLT",
+   "iata": "",
+   "airline": "a generic unbranded airline (no real company)",
+   "description": "a tasteful made-up house livery with no name, text, logo or flag anywhere: white upper fuselage, a soft light-grey belly, a slim sky-blue cheatline running along below the windows from nose to tail, and a sky-blue tail fin with one broad white diagonal stripe; light grey engine nacelles; white wings"
+  },
+  {
+   "type": "B748",
+   "icao": "DFLT",
+   "iata": "",
+   "airline": "a generic unbranded airline (no real company)",
+   "description": "a tasteful made-up house livery with no name, text, logo or flag anywhere: white upper fuselage, a soft light-grey belly, a slim sky-blue cheatline running along below the windows from nose to tail, and a sky-blue tail fin with one broad white diagonal stripe; light grey engine nacelles; white wings"
+  },
+  {
+   "type": "B77W",
+   "icao": "DFLT",
+   "iata": "",
+   "airline": "a generic unbranded airline (no real company)",
+   "description": "a tasteful made-up house livery with no name, text, logo or flag anywhere: white upper fuselage, a soft light-grey belly, a slim sky-blue cheatline running along below the windows from nose to tail, and a sky-blue tail fin with one broad white diagonal stripe; light grey engine nacelles; white wings"
+  },
+  {
+   "type": "B789",
+   "icao": "DFLT",
+   "iata": "",
+   "airline": "a generic unbranded airline (no real company)",
+   "description": "a tasteful made-up house livery with no name, text, logo or flag anywhere: white upper fuselage, a soft light-grey belly, a slim sky-blue cheatline running along below the windows from nose to tail, and a sky-blue tail fin with one broad white diagonal stripe; light grey engine nacelles; white wings"
+  },
+  {
+   "type": "A320",
+   "icao": "DFLT",
+   "iata": "",
+   "airline": "a generic unbranded airline (no real company)",
+   "description": "a tasteful made-up house livery with no name, text, logo or flag anywhere: white upper fuselage, a soft light-grey belly, a slim sky-blue cheatline running along below the windows from nose to tail, and a sky-blue tail fin with one broad white diagonal stripe; light grey engine nacelles; white wings"
+  },
+  {
+   "type": "A359",
+   "icao": "DFLT",
+   "iata": "",
+   "airline": "a generic unbranded airline (no real company)",
+   "description": "a tasteful made-up house livery with no name, text, logo or flag anywhere: white upper fuselage, a soft light-grey belly, a slim sky-blue cheatline running along below the windows from nose to tail, and a sky-blue tail fin with one broad white diagonal stripe; light grey engine nacelles; white wings"
+  },
+  {
+   "type": "E175",
+   "icao": "DFLT",
+   "iata": "",
+   "airline": "a generic unbranded airline (no real company)",
+   "description": "a tasteful made-up house livery with no name, text, logo or flag anywhere: white upper fuselage, a soft light-grey belly, a slim sky-blue cheatline running along below the windows from nose to tail, and a sky-blue tail fin with one broad white diagonal stripe; light grey engine nacelles; white wings"
+  },
+  {
+   "type": "DH8D",
+   "icao": "DFLT",
+   "iata": "",
+   "airline": "a generic unbranded airline (no real company)",
+   "description": "a tasteful made-up house livery with no name, text, logo or flag anywhere: white upper fuselage, a soft light-grey belly, a slim sky-blue cheatline running along below the windows from nose to tail, and a sky-blue tail fin with one broad white diagonal stripe; light grey engine nacelles; white wings"
+  },
+  {
+   "type": "A388",
+   "icao": "DFLT",
+   "iata": "",
+   "airline": "house",
+   "description": "a tasteful made-up house livery with no name, text, logo or flag anywhere: white upper fuselage, a soft light-grey belly, a slim sky-blue cheatline running along below the windows from nose to tail, and a sky-blue tail fin with one broad white diagonal stripe; light grey engine nacelles; white wings"
+  }
+ ],
+ "operators": {
+  "QXE": "ASA",
+  "ENY": "AAL",
+  "EDV": "DAL",
+  "ASH": "UAL",
+  "CPZ": "UAL",
+  "GJS": "UAL",
+  "AWI": "UAL",
+  "PDT": "AAL",
+  "JIA": "AAL",
+  "JZA": "ACA",
+  "ROU": "ACA",
+  "WEN": "WJA",
+  "HAL": "ASA"
+ }
+}
