@@ -14,6 +14,16 @@ Design for generating and rendering consistent, livery-accurate high-3/4 aircraf
 - **Single locked high front-3/4 pose:** ~45° elevation, camera ahead and starboard (nose toward lower-right, tail toward upper-left). Never shows the backside of the plane; keeps livery and wingspan legible on a 4.3" (`800×480`) panel.
 - **Floating portrait over north-up map:** Separate the 3/4 aircraft visually from the scrolling north-up ground using the existing soft drop shadow and `glowSprite()` halo, plus a subtle ground ring/heading pip at `(PLANE_CX, PLANE_CY)` indicating true `trackDeg` so the viewer reads it as a hero aircraft floating above a live local map rather than crabbing sideways.
 - **Optional 2-pose upgrade later:** If horizontal mismatch ever feels distracting on westbound flights, add a second nose-left master per airframe (flipped text breaks simple horizontal mirroring). Start with 1 pose.
+
+### Open decision: heading
+
+Today the top-down plane is rotated to its track over the north-up map, so it always points where it's going, and the ground scrolls the opposite way. That is a large part of how the display reads at a glance. A single fixed 3/4 pose can't rotate: a westbound plane would face lower-right while the ground scrolls left-to-right beneath it. Options, to settle with the first test sprite before building the fleet:
+
+1. **Single 3/4 pose + heading cue** (this proposal): one master per airframe; the track is carried by the ground shadow and a marker (below). Cheapest; the plane no longer points along its track.
+2. **Eight 3/4 poses** (every 45°): the plane points roughly along its track. 8× the masters and liveries per airframe, and Stage 2 must hold the livery consistent across poses.
+3. **Livery on the top-down plane:** keep the rotated silhouette from `planes.cpp` and add the airline's colours to it (tail, fuselage band, engines), from `fleet.json` colours rather than generated art. Keeps heading exactly; much less recognisable than a painted 3/4 view.
+
+The first checklist item renders a westbound and an eastbound case in the preview to decide between them.
 - **No AI pixelation:** Generate clean, un-outlined, matte flat-shaded high-res masters from the Gemini API, then apply the 2×2-block Bayer-dithered raster aesthetic deterministically in Python. Asking an image model to pixelate introduces inconsistent pixel grids ("mixels") and stray outlines across runs.
 
 ## Repository Layout (`tools/sprites/`)
@@ -28,8 +38,9 @@ tools/sprites/
 │   ├── B738_WHITE.png
 │   ├── B748_WHITE.png
 │   └── ...
-├── refs/               # Flat airline tail/logo references (reuses/supplements firmware logos)
-└── raw/                # Gitignored raw API outputs (<TYPE>_<ICAO>.png); cached across runs
+├── refs/               # Gitignored: airline tail/logo references (like assets/logos/src/, never in the public repo)
+├── raw/                # Gitignored: raw API outputs (<TYPE>_<ICAO>.png); cached across runs
+└── out/                # Gitignored: built .spr files and contact sheets (they carry liveries and logos)
 ```
 
 ## Stage 1 & 2: Two-Stage Gemini API Pipeline (`generate.py`)
@@ -67,12 +78,13 @@ Paint this exact aircraft in {airline_name} current livery using the brand color
 Converts every PNG in `anchors/*_WHITE.png` and `raw/*.png` into identical hardware-ready sprites:
 
 1. **Alpha cleanup:** Remove any residual near-white fringe (1 px alpha threshold/erode on low-alpha halo pixels) and verify transparent background.
-2. **Canonical bounding box & physical scaling:** Crop to non-zero alpha bbox, center inside a square canvas, and scale the occupied extent by `planeSizeFrac(type)` from `planes.h` (matching the 0.5–1.0 log-compressed relative scale so a Cessna or E175 reads smaller than a 747).
-3. **2×2-block ordered dither (matching `clouds.cpp`):**
+2. **Silhouette lock:** The model won't reliably keep "the exact silhouette" in Stage 2. Align each painted livery to its `anchors/<TYPE>_WHITE.png` master (bbox match), then replace its alpha with the master's, so every livery of a type has the identical outline and scale. Reject (and re-roll) a livery whose own alpha differs from the master's by more than a few percent of pixels: that means the model moved a wing or engine.
+3. **Canonical bounding box & physical scaling:** Crop to non-zero alpha bbox, center inside a square canvas, and scale the occupied extent by `planeSizeFrac(type)` from `planes.h` (matching the 0.5–1.0 log-compressed relative scale so a Cessna or E175 reads smaller than a 747).
+4. **2×2-block ordered dither (matching `clouds.cpp`):**
    - Lanczos-downscale to **`120×120`** (half of `HERO_PX = 240` on ES3C43P).
    - Apply a **4×4 Bayer ordered dither** down to **RGB565** (5-6-5 bits) on RGB channels; keep 8-bit alpha (`A8`) clean on the silhouette edge (or quantize alpha cleanly so edges don't shimmer).
    - Premultiply RGB565 by alpha to match `spriteComposite()` in `planes.h`.
-4. **Contact sheet QA:** Render `tools/sprites/contact_sheet.png` showing all built sprites at 2× (`240×240`) over both a daytime Seattle USGS ground/cloud swatch and a nighttime swatch so bad liveries or halo artifacts jump out immediately.
+5. **Contact sheet QA:** Render `tools/sprites/out/contact_sheet.png` showing all built sprites at 2× (`240×240`) over both a daytime Seattle USGS ground/cloud swatch and a nighttime swatch so bad liveries or halo artifacts jump out immediately.
 
 ## Binary Sprite Format (`.spr`)
 
@@ -99,12 +111,14 @@ struct SprHeader {
   4. Existing procedural `drawPlane()` in `planes.cpp` (if no SD card or file missing).
 - **Lighting & night tint:** Load the active `120×120` sprite into PSRAM once when the aircraft changes (or `lightKey()` / `warmth` changes), apply the existing `dim565()` / `warm565()` / `tintPixels()` pass + `glowSprite()` halo, and composite 2× onto the framebuffer (`spriteComposite2x()`). Zero SD reads during animation frames.
 - **Heading cue on north-up map:** Draw a quiet circular position marker + short `trackDeg` tick on the map layer at `(PLANE_CX, PLANE_CY)` beneath the sprite shadow so true heading stays unambiguous.
+- **Shadow:** The cloud-top and ground shadow is drawn today from the rotated top-down plane (`drawPlane`). A 3/4 sprite can't cast it: its outline is a side-on view. Keep drawing the shadow from the type's top-down silhouette in `planes.cpp`, rotated to `trackDeg`. That also gives the heading cue for free: the shadow points along the track even though the sprite doesn't.
 - **Settings toggle:** Add a `Sprite style` option in `settings.cpp` / `portal_page.h` (`3/4 Livery` vs. `Top-Down Vector`) so both modes remain testable without reflashing.
 
 ## Build & Verification Checklist
 
 - [ ] Add `tools/sprites/fleet.json` with 1 test airframe (`B748`) and 1 test livery (`B748_DLH` + `B748_WHITE`).
-- [ ] Run `generate.py` -> `build.py` and inspect `contact_sheet.png` over daytime and nighttime Seattle map swatches.
-- [ ] Implement `sprites.cpp` (`SPR1` loader + `spriteComposite2x()`) and verify zero frame-time regression at `SKY_STEP_MS = 66` (~15 fps) on the ES3C43P.
+- [ ] Run `generate.py` -> `build.py` and inspect `out/contact_sheet.png` over daytime and nighttime Seattle map swatches.
+- [ ] Settle the heading decision: render the test sprite westbound and eastbound in the preview (`tools/preview`), with the top-down shadow, next to today's rotated plane.
+- [ ] Implement `sprites.cpp` (`SPR1` loader + `spriteComposite2x()`) and measure on the ES3C43P against today's frame times, not `SKY_STEP_MS`: steady frames run about 50–75 ms with planes and clouds (status line `frame`, `max`, slow count; `-DPROFILE` for per-stage timings). Budget a few ms for the 2× composite and no new slow frames on a flight change.
 - [ ] Verify night tint (`warmth`), golden-hour shift (`warm565`), and `glowSprite()` separation over both bright clouds and dark water.
 - [ ] Expand `fleet.json` to the ~10 core airframes and top ~30–40 SEA airline pairings, QA via `contact_sheet.png`, and copy `/sprites/*.spr` to the SD card.

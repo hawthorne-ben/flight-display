@@ -11,3 +11,9 @@ firmware/.dummy/
 firmware/managed_components/
 firmware/sdkconfig.*
 firmware/dependencies.lock
+# Sprite pipeline: airline tails and logos, raw model output and built sprites stay out
+tools/sprites/refs/
+tools/sprites/raw/
+tools/sprites/out/
+tools/sprites/contact_sheet*.png
+*.spr
