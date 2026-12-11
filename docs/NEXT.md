@@ -10,10 +10,10 @@ house livery and the 11 white airframes). The Q400 white master's T-tail is stil
 
 ## OTA
 
-Built and tested on board 1 against a local server (docs/ota_proposal.md has the checklist).
-Still to do: publish a real release (`tools/release.sh X.Y.Z --publish`, after bumping
-FW_VERSION and pushing) to test the GitHub path, and watch the screen during an install
-for tearing.
+Live: boards check the GitHub release nightly. v0.4.1 installed on board 1 from GitHub.
+To release: bump FW_VERSION in config.h, commit and push, then `tools/release.sh X.Y.Z --publish`.
+Still to check by eye: no screen tearing during an install. v0.4.0 is published but has the
+download watchdog bug; no board runs it, and "latest" is 0.4.1.
 
 ## Before shipping
 

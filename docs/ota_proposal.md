@@ -87,4 +87,6 @@ Run on board 1, 2026-12-11, against a local server (`tools/release.sh --base-url
 - [x] Wi-Fi, location and preferences survive upgrades and rollbacks (the board reconnects and polls straight away).
 - [x] Over TLS: the GitHub manifest URL answers (404 with no releases yet), and a GitHub redirect is followed with the CA bundle.
 - [ ] The panel doesn't tear during `esp_ota_write()` (needs eyes on the screen).
-- [ ] A real GitHub release installs from the stable manifest URL (needs a published release).
+- [x] A real GitHub release installs from the stable manifest URL: v0.4.1, about 23 s, confirmed 30 s after restart.
+  The first attempt (v0.4.0) found a bug: a fast TLS download starved core 0's idle task and the
+  watchdog restarted the board. Fixed in 0.4.1 by pausing 2 ms between 4 KB chunks.
