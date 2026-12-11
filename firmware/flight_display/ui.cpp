@@ -64,17 +64,17 @@ static void beginFrame(const UiStatus& st, int16_t x, int16_t y, int16_t w, int1
 }
 
 #if defined(PROFILE) && defined(ARDUINO_ARCH_ESP32)
-uint32_t profUs[PROF_N], profCount[PROF_N];
+uint32_t profUs[PROF_N], profCount[PROF_N], profMaxUs[PROF_N];
 void profPrint(uint32_t) {
   static const char* names[PROF_N] = {"place", "cloudstep", "groundblk", "cloudblk",
                                       "composite", "aircraft", "push", "half-main", "half-helper"};
-  char line[200];
-  int n = snprintf(line, sizeof line, "prof ms/call:");
+  char line[240];
+  int n = snprintf(line, sizeof line, "prof ms avg/max:");
   for (int i = 0; i < PROF_N; i++) {
     if (profCount[i])
-      n += snprintf(line + n, sizeof line - n, " %s %.1f (x%u)", names[i], profUs[i] / 1000.0f / profCount[i],
-                    (unsigned)profCount[i]);
-    profUs[i] = profCount[i] = 0;
+      n += snprintf(line + n, sizeof line - n, " %s %.1f/%.0f", names[i], profUs[i] / 1000.0f / profCount[i],
+                    profMaxUs[i] / 1000.0f);
+    profUs[i] = profCount[i] = profMaxUs[i] = 0;
   }
   Serial.println(line);
 }
@@ -115,15 +115,47 @@ static constexpr int16_t COL_W = RIGHT - COL_X;
 
 // ---------------------------------------------------------------- text
 
-static const AAGlyph* glyphFor(const AAFont* f, char ch) {
-  uint8_t u = (uint8_t)ch;
+static const AAGlyph* glyphFor(const AAFont* f, uint8_t u) {
   if (u < f->first || u > f->last) u = ' ';
   return &f->glyph[u - f->first];
 }
 
+// Next font slot from s, advancing past it; 0 for nothing to draw. Text from the
+// feeds is UTF-8: Latin-1 letters have their own slots (Zürich, São Paulo), Latin
+// Extended-A folds to the base letter (Gdańsk -> Gdansk), and a few marks to
+// ASCII. A byte that doesn't start a valid sequence is a slot itself, which is
+// how our own AA_* symbols (0x7F-0x82) get through.
+static uint8_t nextSlot(const char*& s) {
+  static const char FOLD_100[] = "AaAaAaCcCcCcCcDdDdEeEeEeEeEeGgGgGgGgHhHhIiIiIiIiIiIiJjKkkLlLlLlLlLlNnNnNnnNnOoOoOoOoRrRrRrSsSsSsSsTtTtTtUuUuUuUuUuUuWwYyYZzZzZzs";
+  const uint8_t* p = (const uint8_t*)s;
+  uint8_t c0 = p[0];
+  int len = c0 >= 0xF0 && c0 <= 0xF4 ? 4 : c0 >= 0xE0 ? 3 : c0 >= 0xC2 ? 2 : 1;
+  if (c0 >= 0xF5) len = 1;
+  uint32_t cp = len == 2 ? c0 & 0x1F : len == 3 ? c0 & 0x0F : c0 & 0x07;
+  for (int i = 1; i < len; i++) {
+    if ((p[i] & 0xC0) != 0x80) {
+      len = 1;  // not a sequence after all
+      break;
+    }
+    cp = cp << 6 | (p[i] & 0x3F);
+  }
+  s += len;
+  if (len == 1) return c0;
+  if (cp >= 0xC0 && cp <= 0xFF) return (uint8_t)cp;
+  if (cp >= 0x100 && cp < 0x180) return (uint8_t)FOLD_100[cp - 0x100];
+  if (cp == 0xA0 || cp == 0x2009 || cp == 0x202F) return ' ';
+  if (cp == 0xB7) return 0x7F;  // AA_DOT
+  if (cp == 0xB0) return 0x80;  // AA_DEG
+  if (cp == 0x2018 || cp == 0x2019) return '\'';
+  if (cp == 0x201C || cp == 0x201D) return '"';
+  if (cp == 0x2013 || cp == 0x2014) return '-';
+  return 0;
+}
+
 static int16_t textWidth(const AAFont* f, const char* s) {
   int16_t w = 0;
-  for (; *s; s++) w += glyphFor(f, *s)->xAdvance;
+  while (*s)
+    if (uint8_t u = nextSlot(s)) w += glyphFor(f, u)->xAdvance;
   return w;
 }
 
@@ -146,8 +178,10 @@ static void drawGlyph(int16_t x, int16_t y, const AAFont* f, const AAGlyph* g, u
 
 // y is the baseline. Returns the x just past the text.
 static int16_t drawText(int16_t x, int16_t y, const AAFont* f, uint16_t color, const char* s) {
-  for (; *s; s++) {
-    const AAGlyph* g = glyphFor(f, *s);
+  while (*s) {
+    uint8_t u = nextSlot(s);
+    if (!u) continue;
+    const AAGlyph* g = glyphFor(f, u);
     if (g->w) drawGlyph(x, y, f, g, color);
     x += g->xAdvance;
   }
@@ -169,6 +203,8 @@ static void fitText(const AAFont* f, const char* in, int16_t maxW, char* out, si
   char tmp[100];
   tmp[0] = 0;
   for (size_t len = strlen(out); len > 0; len--) {
+    // Drop a whole UTF-8 letter, not half of one.
+    while (len > 1 && ((uint8_t)out[len - 1] & 0xC0) == 0x80 && (uint8_t)out[len - 2] >= 0x80) len--;
     out[len - 1] = 0;
     while (len > 1 && out[len - 2] == ' ') out[--len - 1] = 0;  // no "Foo ..."
     snprintf(tmp, sizeof tmp, "%s...", out);
@@ -353,7 +389,7 @@ static void tintRect(int16_t x, int16_t y, int16_t w, int16_t h) {
 // render (not per frame) from the solid part only, so the soft cloud-top
 // shadow doesn't get one.
 static uint8_t* glowTmp;
-static void glowSprite(uint16_t* px, uint8_t* alpha, int n) {
+__attribute__((optimize("O2"))) static void glowSprite(uint16_t* px, uint8_t* alpha, int n) {
   if (!glowTmp) glowTmp = (uint8_t*)malloc(HERO_PX * HERO_PX);
   if (!glowTmp || n > HERO_PX) return;
   uint8_t* m = glowTmp;
@@ -699,29 +735,10 @@ static bool drawProgress(const Flight& f, const Brand& b, const UiStatus& st) {
   c->drawCircle(px, lineY, U(4), BG);  // the aircraft: same size as the end dots, white
   c->fillCircle(px, lineY, U(3), TEXT);
 
-  // Remaining time at current ground speed; a little optimistic early in a long
-  // flight, close on approach, which is when it matters.
-  if (f.speedKt < 60) return true;
-  int mins = (int)lroundf(left / f.speedKt * 60);
-  char dur[16], line[40];
-  if (mins < 1) snprintf(dur, sizeof dur, "landing");
-  else if (mins < 60) snprintf(dur, sizeof dur, "%d min", mins);
-  else snprintf(dur, sizeof dur, "%dh %02dm", mins / 60, mins % 60);
-  if (st.timeValid && mins >= 1) {
-    time_t eta = mktime((struct tm*)&st.now) + mins * 60;
-    struct tm et;
-    localtime_r(&eta, &et);
-    char clock[12];
-    formatClock(et, st.clock24, clock, sizeof clock);
-    snprintf(line, sizeof line, "lands %s " AA_DOT " %s", clock, dur);
-  } else {
-    snprintf(line, sizeof line, mins < 1 ? "%s" : "%s to go", dur);
-  }
-  drawText(COL_X, U(162), &Mono12, TEXT, line);
   return true;
 }
 
-// Returns true if the progress line (and its "lands" row) was drawn.
+// Returns true if the progress line was drawn.
 static bool drawRouteBlock(const Flight& f, const Brand& b, const UiStatus& st) {
   constexpr int16_t y = U(116);
   if (f.route == Lookup::Known && *f.origin && *f.dest) {
@@ -1015,7 +1032,7 @@ static void renderColumn(const Snapshot* s, const UiStatus& st) {
     Brand b = brandFor(f);
     drawIdentity(f, b);
     drawBadge(f, b);
-    bool progress = drawRouteBlock(f, b, st);
+    drawRouteBlock(f, b, st);
     // Model: the full name from adsbdb, else a plain name for the type code, else the code itself.
     const char* type = f.type == Lookup::Known && *f.typeName ? f.typeName
                        : friendlyType(f.typeCode)                 ? friendlyType(f.typeCode)
@@ -1023,9 +1040,7 @@ static void renderColumn(const Snapshot* s, const UiStatus& st) {
                        : f.speedKt < 150                          ? "Small aircraft"  // same guess as the drawing
                                                                   : "";
     bool hasRoute = f.route == Lookup::Known && *f.origin && *f.dest;
-    // With the progress row, the type and divider sit lower so the type has
-    // equal room above and below.
-    int16_t typeY = progress ? U(190) : U(182), dividerY = progress ? U(208) : U(202);
+    int16_t typeY = U(182), dividerY = U(202);
     // No route (private flights, mostly): the airframe takes the headline slot.
     if (*type && hasRoute) drawFitted(COL_X, typeY, &SerifReg22, TEXT, type, COL_W);
     else if (*type) drawFitted(COL_X, U(108), &SerifSemi22, TEXT, type, COL_W);
