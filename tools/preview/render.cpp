@@ -55,7 +55,7 @@ struct Airport {
 static const Airport kAirports[] = {
     {"SEA", 47.4490f, -122.3093f}, {"ANC", 61.1744f, -149.9960f}, {"LAX", 33.9425f, -118.4081f}, {"ICN", 37.4602f, 126.4407f},
     {"PDX", 45.5887f, -122.5975f}, {"SFO", 37.6190f, -122.3750f}, {"DXB", 25.2532f, 55.3657f},
-    {"FRA", 50.0333f, 8.5706f},    {"BOS", 42.3656f, -71.0096f},  {"NRT", 35.7720f, 140.3929f},
+    {"FRA", 50.0333f, 8.5706f},    {"ZRH", 47.4581f, 8.5555f},    {"BOS", 42.3656f, -71.0096f},  {"NRT", 35.7720f, 140.3929f},
     {"ATL", 33.6407f, -84.4277f},  {"LHR", 51.4700f, -0.4543f},
 };
 static bool airport(const char* code, float& lat, float& lon) {
@@ -204,9 +204,9 @@ int main(int argc, char** argv) {
   // Airline known, route rejected as implausible (or not in adsbdb): logo, no airports.
   render("06_southwest_no_route", one({"SWA1289", "N8722L", "B38M", "Boeing 737 MAX 8", 7400, 0, 250, 2.6f, 95, 300,
                                        "Southwest Airlines", "", "", "", ""}, 2), st);
-  // No logo on flash: brand-colour fallback tile.
+  // No logo on flash: brand-colour fallback tile. Origin with an accent (UTF-8, as the feeds send it).
   render("07_condor_fallback", one({"CFG2050", "D-ANRA", "A339", "Airbus A330-941", 5100, -800, 210, 2.9f, 240, 162,
-                                    "Condor", "FRA", "Frankfurt", "SEA", "Seattle"}, 1), st);
+                                    "Condor", "ZRH", "Z\xC3\xBCrich", "SEA", "Seattle"}, 1), st);
   render("08_private_cessna", one({"N172SP", "N172SP", "C172", "Cessna 172 Skyhawk", 2300, 0, 104, 1.4f, 135, 300,
                                    nullptr, nullptr, nullptr, nullptr, nullptr}, 0), st);
   render("09_helicopter", one({"N911KC", "N911KC", "EC35", "Eurocopter EC135", 1100, 0, 112, 0.9f, 15, 45, nullptr,
@@ -411,6 +411,29 @@ int main(int argc, char** argv) {
       snap.flights[0].lat = 37.7930f;
       snap.flights[0].lon = -122.4161f;
       render(n.name, snap, sk);
+    }
+  }
+
+  // San Francisco's west coast at night: the ocean and Ocean Beach, low and high.
+  {
+    struct Ob {
+      const char* name;
+      int alt;
+      bool day;
+    } obs[] = {{"59_ocean_beach_4000ft_night", 4000, false},
+               {"59b_ocean_beach_10000ft_night", 10000, false},
+               {"59c_ocean_beach_10000ft_day", 10000, true}};
+    for (const Ob& o : obs) {
+      UiStatus sk = st;
+      sk.cloudCover = 0;
+      sk.sunElevDeg = o.day ? 40 : -25;
+      sk.sunAzDeg = o.day ? 190 : 20;
+      sk.warmth = o.day ? 0 : 1;
+      Snapshot snap = one({"UAL837", "N2645U", "B789", "Boeing 787-9", o.alt, -900, 300, 1.8f, 285, 162,
+                           "United Airlines", "SFO", "San Francisco", "NRT", "Tokyo Narita"}, 2);
+      snap.flights[0].lat = 37.7600f;
+      snap.flights[0].lon = -122.5100f;
+      render(o.name, snap, sk);
     }
   }
 

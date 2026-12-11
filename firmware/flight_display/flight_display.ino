@@ -73,7 +73,7 @@ static int lastMinute = -1;
 static uint32_t lastNetVersion = 0;
 static uint32_t lastSettingsVersion = 0;
 static int lastBrightness = -1;
-static uint32_t nextFrameMs, frames, frameMsTotal;
+static uint32_t nextFrameMs, frames, frameMsTotal, frameMsMax, framesSlow;  // slow: 150 ms or more
 static uint32_t nextStatusMs = 0;
 // The user button: hold 1 s for the settings QR, 3 s for the setup hotspot,
 // 10 s for factory reset. While held, a screen says what letting go will do.
@@ -268,20 +268,27 @@ void loop() {
     nextFrameMs = now + (shown ? SKY_STEP_MS : 1000 / UI_FPS);
     uint32_t t0 = millis();
     uiRender(shown, st, redraw);
-    frameMsTotal += millis() - t0;
+    const uint32_t ms = millis() - t0;
+    frameMsTotal += ms;
+    if (ms > frameMsMax) frameMsMax = ms;
+    if (ms >= 150) framesSlow++;
     frames++;
   }
 
   if ((int32_t)(now - nextStatusMs) >= 0) {
     nextStatusMs = now + 30000;
-    Serial.printf("status: net %d rssi %d, heap %u (min %u, block %u), psram %u, stack free %u, flights %u, frame %u ms\n",
+    Serial.printf("status: net %d rssi %d, heap %u (min %u, block %u), psram %u, stack free %u, flights %u, frame %u ms (max %u, %u of %u slow)\n",
                   (int)netInfo().mode, WiFi.RSSI(), (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap(),
                   (unsigned)ESP.getMaxAllocHeap(),
                   (unsigned)ESP.getFreePsram(),
                   (unsigned)uxTaskGetStackHighWaterMark(nullptr), haveSnap ? snap.count : 0,
-                  frames ? (unsigned)(frameMsTotal / frames) : 0);
+                  frames ? (unsigned)(frameMsTotal / frames) : 0, (unsigned)frameMsMax, (unsigned)framesSlow,
+                  (unsigned)frames);
     profPrint(frames);
-    frames = frameMsTotal = 0;
+#ifdef PROFILE
+    groundProfPrint();
+#endif
+    frames = frameMsTotal = frameMsMax = framesSlow = 0;
   }
 
   delay(10);  // keep the web server responsive

@@ -21,12 +21,13 @@ if [ "$GROUND" = out ]; then python3 ../ground/fetch.py 47.62 -122.32 out 4
 else  # road maps need numpy and Pillow
   PY="uv run -q --with pillow --with numpy python"
   $PY ../ground/fetch.py --usgs 47.62 -122.32 "$GROUND" 6
-  $PY ../ground/fetch.py --usgs 37.793 -122.4161 "$GROUND" 1; fi  # Nob Hill samples
+  $PY ../ground/fetch.py --usgs 37.793 -122.4161 "$GROUND" 1  # Nob Hill samples
+  $PY ../ground/fetch.py --usgs 37.76 -122.51 "$GROUND" 3; fi  # Ocean Beach samples
 # PNGdec's zlib is C; build it separately. Logos come from assets/fs/44 (tools/logos/build.py).
 for f in adler32 crc32 infback inffast inflate inftrees zutil; do
   clang -w -c "$PNGDEC/$f.c" -I "$PNGDEC" -o out/obj/$f.o
 done
-clang++ -std=c++17 -w -DARDUINO=10819 -D$BOARD_DEF -DASSET_ROOT="\"$PWD/../../assets/fs/$LOGO\"" -DGROUND_ROOT="\"$PWD/$GROUND\"" \
+clang++ -std=c++17 -w $PREVIEW_FLAGS -DARDUINO=10819 -D$BOARD_DEF -DASSET_ROOT="\"$PWD/../../assets/fs/$LOGO\"" -DGROUND_ROOT="\"$PWD/$GROUND\"" \
   -I stub -I "$GFX" -I "$FW" -I "$PNGDEC" -I "$JPEGDEC" \
   render.cpp "$FW/ui.cpp" "$FW/airlines.cpp" "$FW/planes.cpp" "$FW/logos.cpp" "$FW/clouds.cpp" "$FW/ground.cpp" \
   "$PNGDEC/PNGdec.cpp" "$JPEGDEC/JPEGDEC.cpp" \

@@ -81,6 +81,30 @@ def road_map(ax, ay):
     return (flat[..., 0] | flat[..., 1] << 2 | flat[..., 2] << 4 | flat[..., 3] << 6).astype(np.uint8).tobytes()
 
 
+WATER = "https://hydro.nationalmap.gov/arcgis/rest/services/nhd/MapServer/export"
+WATER_PX = 128  # coverage cells per z13 area: 4x4 of the 512 px export each
+
+
+def water_map(ax, ay):
+    """How much of each cell of z13 area (ax, ay) is water (0..255), from the USGS
+    National Hydrography Dataset (sea, bays, lakes, rivers), as on the device."""
+    import numpy as np
+    from PIL import Image
+
+    R = 20037508.342789244
+    s = 2 * R / 2**13
+    x0, y1 = -R + ax * s, R - ay * s
+    url = (f"{WATER}?bbox={x0:.2f},{y1 - s:.2f},{x0 + s:.2f},{y1:.2f}&bboxSR=3857&imageSR=3857"
+           f"&size={ROAD_PX},{ROAD_PX}&dpi=32&format=png8&transparent=true&layers=show:9,12&f=image")
+    req = urllib.request.Request(url, headers={"User-Agent": "flight-display-preview/1.0"})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        im = Image.open(io.BytesIO(resp.read())).convert("RGBA")
+    wet = (np.asarray(im)[..., 3] > 0).astype(np.uint32)
+    k = ROAD_PX // WATER_PX
+    cov = wet.reshape(WATER_PX, k, WATER_PX, k).sum((1, 3)) * 255 // (k * k)
+    return cov.astype(np.uint8).tobytes()
+
+
 def usgs_plan(lat, lon, radius_nm):
     """Tiles the device wants: see ground.cpp replan."""
     mpl = 40075016.686 * math.cos(math.radians(lat)) / (256 * 2**BASE_Z) / 2  # metres per layer px
@@ -125,7 +149,16 @@ def main():
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_bytes(road_map(tx, ty))
             roads += 1
-        print(f"ground: USGS {got} new tiles, {len(plan)} planned, {missing} with no imagery, {roads} new road maps")
+        waters = 0
+        for z, tx, ty in plan:
+            p = out / "ground" / "water" / str(tx) / f"{ty}.bin"
+            if z != 13 or p.exists():
+                continue
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(water_map(tx, ty))
+            waters += 1
+        print(f"ground: USGS {got} new tiles, {len(plan)} planned, {missing} with no imagery, {roads} new road maps, "
+              f"{waters} new water maps")
         return
 
     lat, lon, out = float(args[0]), float(args[1]), Path(args[2])

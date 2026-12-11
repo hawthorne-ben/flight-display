@@ -20,10 +20,13 @@ enum ProfStage : uint8_t {
 #include <esp_timer.h>
 extern uint32_t profUs[PROF_N];
 extern uint32_t profCount[PROF_N];
+extern uint32_t profMaxUs[PROF_N];
 #define PROF_BEGIN(n) int64_t _prof_##n = esp_timer_get_time()
 #define PROF_END(n)                                                   \
   do {                                                                \
-    profUs[n] += (uint32_t)(esp_timer_get_time() - _prof_##n);        \
+    const uint32_t _d = (uint32_t)(esp_timer_get_time() - _prof_##n); \
+    profUs[n] += _d;                                                  \
+    if (_d > profMaxUs[n]) profMaxUs[n] = _d;                         \
     profCount[n]++;                                                   \
   } while (0)
 void profPrint(uint32_t frames);  // average ms per frame for each stage, then resets

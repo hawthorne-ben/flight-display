@@ -809,6 +809,7 @@ static void fetchTask(void*) {
         groundDownloadStep();
       } else {
         groundPrefetchStep();  // tiles for the view and the way ahead, into memory
+        groundRoadPoolStep();
         vTaskDelay(pdMS_TO_TICKS(250));
       }
       heartbeatMs = millis();

@@ -1,3 +1,7 @@
+// Rasterising a plane (4x4 supersampled fills, many layers) takes most of a second
+// at -Os when the shown flight changes: this file is built for speed.
+#pragma GCC optimize("O2")
+
 #include "planes.h"
 
 #include <math.h>

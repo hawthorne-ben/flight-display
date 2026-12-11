@@ -43,6 +43,17 @@ int groundLevelFor(float scale) {
 }
 
 static volatile uint32_t version = 1;
+// A failed load is remembered so a view over missing ground doesn't hit the card
+// every block, but only for a while: a failure for lack of memory or a bad read
+// must not leave a hole for the rest of the flight.
+static uint32_t nowMs() {
+#ifdef ARDUINO_ARCH_ESP32
+  return millis();
+#else
+  return 0;  // preview: a miss stands
+#endif
+}
+static constexpr uint32_t RETRY_ABSENT_MS = 60000, RETRY_FAILED_MS = 3000;
 static volatile uint32_t clearGen = 1;  // bumps only when the tiles on flash are wiped
 uint32_t groundVersion() { return version; }
 
@@ -58,6 +69,11 @@ static void tilePath(char* out, size_t n, int z, int tx, int ty) {
 // Road maps: 2 bits a road px, 128 bytes a row, 64 KB an area. Same layout on SD and in the preview.
 static constexpr size_t ROAD_BYTES = ROAD_PX * ROAD_PX / 4;
 static void roadPath(char* out, size_t n, int ax, int ay) { snprintf(out, n, "/ground/roads/%d/%d.bin", ax, ay); }
+// The same map pooled 2^shift times (ground.cpp roadShrink), saved the first time
+// it's made: zoomed out, a new view then reads ~25 small files, not ~25 x 64 KB.
+static void roadPathPooled(char* out, size_t n, int shift, int ax, int ay) {
+  snprintf(out, n, "/ground/roads/s%d/%d/%d.bin", shift, ax, ay);
+}
 
 // ---------------------------------------------------------------- storage
 
@@ -88,6 +104,11 @@ static bool storeMount() { return storeReady(); }
 
 // ---------------------------------------------------------------- reading
 
+#if defined(PROFILE) && defined(ARDUINO_ARCH_ESP32)
+#include <esp_timer.h>
+static uint32_t pDecodes, pDecodeUs, pSdReads, pSdUs, pPngs, pRoadReads, pRoadUs, pLockWaitUs;
+#endif
+
 // Whole file into memory (PSRAM on the board). Returns length, 0 if absent. Caller frees.
 #ifdef ARDUINO_ARCH_ESP32
 // The UI task (drawing) and the fetch task (prefetch) both read tiles: one at a time.
@@ -100,7 +121,13 @@ static size_t readFile(const char* path, uint8_t** out) {
     readWhy = "no card yet";
     return 0;
   }
+#if defined(PROFILE)
+  const int64_t _lw = esp_timer_get_time();
   xSemaphoreTake(readLock, portMAX_DELAY);
+  if (xTaskGetCurrentTaskHandle() == xTaskGetHandle("loopTask")) pLockWaitUs += (uint32_t)(esp_timer_get_time() - _lw);
+#else
+  xSemaphoreTake(readLock, portMAX_DELAY);
+#endif
   size_t n = 0, want = 0;
   readWhy = "open";
   File f = store.open(path, "r");
@@ -192,13 +219,17 @@ struct Slot {
   uint32_t used;
   uint16_t* px;
   bool full;
+#ifdef GROUND_ROADS
+  uint8_t* wet;  // WET_PX squared: how much of each cell is water, 0..255
+  bool hasWet;
+#endif
 };
 static Slot slots[SLOTS];
 static uint32_t useClock;
 // Recent misses, so a sky over unloaded ground doesn't hit flash every block.
 static struct {
   int z, tx, ty;
-  uint32_t ver;
+  uint32_t ver, at, ttl;
 } misses[24];
 static int missNext;
 static JPEGDEC* jpeg;
@@ -265,6 +296,96 @@ static bool jpegPut(int z, int tx, int ty, uint8_t* data, size_t n) {
 }
 #endif
 
+#if defined(PROFILE) && defined(ARDUINO_ARCH_ESP32)
+void groundProfPrint() {
+  Serial.printf("ground prof: %u decodes %u ms (%u png), %u tile reads %u ms, %u road reads %u ms, lock wait %u ms\n",
+                (unsigned)pDecodes, (unsigned)(pDecodeUs / 1000), (unsigned)pPngs, (unsigned)pSdReads,
+                (unsigned)(pSdUs / 1000), (unsigned)pRoadReads, (unsigned)(pRoadUs / 1000), (unsigned)(pLockWaitUs / 1000));
+  pDecodes = pDecodeUs = pSdReads = pSdUs = pPngs = pRoadReads = pRoadUs = pLockWaitUs = 0;
+}
+#define GP_T0 const int64_t _gp0 = esp_timer_get_time()
+#define GP_ADD(cnt, us) (cnt++, us += (uint32_t)(esp_timer_get_time() - _gp0))
+#else
+void groundProfPrint() {}
+#define GP_T0 (void)0
+#define GP_ADD(cnt, us) (void)0
+#endif
+
+#ifdef GROUND_ROADS
+// Water maps: per z13 area, WATER_PX squared cells of 0..255 coverage, from the
+// USGS hydrography layer (tools/ground/fetch.py water_map, and the downloader).
+// Each decoded tile keeps its own WET_PX squared piece, so the photo's water
+// (seams between flight strips, sun glint) can be painted over.
+static constexpr int WATER_PX = 128, WET_PX = 64;
+static void waterPath(char* out, size_t n, int ax, int ay) { snprintf(out, n, "/ground/water/%d/%d.bin", ax, ay); }
+
+static void loadWet(Slot& s) {
+  s.hasWet = false;
+  if (!s.wet) {
+#ifdef ARDUINO_ARCH_ESP32
+    s.wet = (uint8_t*)heap_caps_malloc(WET_PX * WET_PX, MALLOC_CAP_SPIRAM);
+#else
+    s.wet = (uint8_t*)malloc(WET_PX * WET_PX);
+#endif
+    if (!s.wet) return;
+  }
+  // The z13 areas this tile covers, and how many water cells per tile cell.
+  const int dz = s.z - ROAD_AREA_ZOOM;  // 1: a quarter of an area, 0: one, -1: four
+  const int per = dz >= 0 ? 1 : 1 << -dz;   // areas across the tile
+  const int step = WATER_PX * (dz >= 0 ? 1 : per) / ((dz > 0 ? 1 << dz : 1) * WET_PX);  // water cells per wet cell
+  for (int ay = 0; ay < per; ay++)
+    for (int ax = 0; ax < per; ax++) {
+      const int gx = dz >= 0 ? s.tx >> dz : s.tx * per + ax, gy = dz >= 0 ? s.ty >> dz : s.ty * per + ay;
+      char path[48];
+      waterPath(path, sizeof path, gx, gy);
+      uint8_t* data = nullptr;
+      const size_t n = readFile(path, &data);
+      if (n != WATER_PX * WATER_PX) {
+        free(data);
+        return;  // any piece missing: no water map for this tile
+      }
+      // Which part of the area, in water cells, and where it lands in the tile.
+      const int span = WATER_PX >> (dz > 0 ? dz : 0);
+      const int ox = dz > 0 ? (s.tx & ((1 << dz) - 1)) * span : 0, oy = dz > 0 ? (s.ty & ((1 << dz) - 1)) * span : 0;
+      const int cells = WET_PX / per;  // wet cells this area fills, across
+      for (int y = 0; y < cells; y++)
+        for (int x = 0; x < cells; x++) {
+          int sum = 0;
+          for (int j = 0; j < step; j++)
+            for (int i = 0; i < step; i++) sum += data[(oy + y * step + j) * WATER_PX + ox + x * step + i];
+          s.wet[(ay * cells + y) * WET_PX + ax * cells + x] = (uint8_t)(sum / (step * step));
+        }
+      free(data);
+    }
+  s.hasWet = true;
+}
+
+int groundWetAt(int z, float fx, float fy) {
+  const int tx = (int)floorf(fx / GROUND_TILE), ty = (int)floorf(fy / GROUND_TILE);
+  static const Slot* last;
+  if (!(last && last->full && last->z == z && last->tx == tx && last->ty == ty)) {
+    last = nullptr;
+    for (const Slot& s : slots)
+      if (s.full && s.z == z && s.tx == tx && s.ty == ty) last = &s;
+    if (!last) return -1;
+  }
+  if (!last->hasWet) return -1;
+  // Bilinear between cell centres, clamped at the tile's edge.
+  const float k = (float)WET_PX / GROUND_TILE;
+  float u = (fx - tx * GROUND_TILE) * k - 0.5f, v = (fy - ty * GROUND_TILE) * k - 0.5f;
+  u = u < 0 ? 0 : u > WET_PX - 1 ? WET_PX - 1 : u;
+  v = v < 0 ? 0 : v > WET_PX - 1 ? WET_PX - 1 : v;
+  const int x0 = (int)u, y0 = (int)v, x1 = x0 + 1 < WET_PX ? x0 + 1 : x0, y1 = y0 + 1 < WET_PX ? y0 + 1 : y0;
+  const float a = u - x0, b = v - y0;
+  const uint8_t* w = last->wet;
+  const float top = w[y0 * WET_PX + x0] * (1 - a) + w[y0 * WET_PX + x1] * a;
+  const float bot = w[y1 * WET_PX + x0] * (1 - a) + w[y1 * WET_PX + x1] * a;
+  return (int)((top * (1 - b) + bot * b) * 256 / 255 + 0.5f);
+}
+#else
+int groundWetAt(int, float, float) { return -1; }
+#endif
+
 const uint16_t* groundTile(int z, int tx, int ty) {
   for (Slot& s : slots)
     if (s.full && s.z == z && s.tx == tx && s.ty == ty) {
@@ -272,7 +393,10 @@ const uint16_t* groundTile(int z, int tx, int ty) {
       return s.px;
     }
   for (auto& m : misses)
-    if (m.ver == version && m.z == z && m.tx == tx && m.ty == ty) return nullptr;
+    if (m.ver == version && m.z == z && m.tx == tx && m.ty == ty) {
+      if (nowMs() - m.at < m.ttl) return nullptr;
+      m.ver = 0;  // try again
+    }
 
   Slot* slot = &slots[0];
   for (Slot& s : slots)
@@ -311,17 +435,28 @@ const uint16_t* groundTile(int z, int tx, int ty) {
     } else if (jpegLock) {
       xSemaphoreGive(jpegLock);
     }
-    if (!data && !skipFlash) n = readFile(path, &data);
+    if (!data && !skipFlash) {
+      GP_T0;
+      n = readFile(path, &data);
+      GP_ADD(pSdReads, pSdUs);
+    }
 #else
     if (!data) n = readFile(path, &data);
 #endif
-    if (n && isPng(data, n)) {
-      ok = decodePng(data, n, slot->px);
-    } else if (n && jpeg->openRAM(data, (int)n, drawMcu)) {
-      jpeg->setPixelType(RGB565_LITTLE_ENDIAN);
-      jpeg->setUserPointer(slot->px);
-      ok = jpeg->getWidth() == GROUND_TILE && jpeg->getHeight() == GROUND_TILE && jpeg->decode(0, 0, 0);
-      jpeg->close();
+    {
+      GP_T0;
+      if (n && isPng(data, n)) {
+        ok = decodePng(data, n, slot->px);
+#if defined(PROFILE) && defined(ARDUINO_ARCH_ESP32)
+        pPngs++;
+#endif
+      } else if (n && jpeg->openRAM(data, (int)n, drawMcu)) {
+        jpeg->setPixelType(RGB565_LITTLE_ENDIAN);
+        jpeg->setUserPointer(slot->px);
+        ok = jpeg->getWidth() == GROUND_TILE && jpeg->getHeight() == GROUND_TILE && jpeg->decode(0, 0, 0);
+        jpeg->close();
+      }
+      if (n) GP_ADD(pDecodes, pDecodeUs);
     }
 #ifdef JPEG_CACHE
     if (!owned) {
@@ -335,13 +470,22 @@ const uint16_t* groundTile(int z, int tx, int ty) {
     gotBytes = data != nullptr;
     if (owned) free(data);
   }
+#ifdef ARDUINO_ARCH_ESP32
   if (!ok && !storeReady) return nullptr;  // not mounted yet: not a miss, ask again later
+#endif
   if (!ok) {
 #ifdef ARDUINO_ARCH_ESP32
     static uint32_t missLogs;
-    if (missLogs++ < 40) Serial.printf("ground: z%d tile missed (%s)\n", z, gotBytes ? "decode" : readWhy);
+    const char* why = !slot->px ? "no slot memory" : gotBytes ? "decode" : readWhy;
+    if (missLogs++ < 60)
+      Serial.printf("ground: z%d tile missed (%s), psram free %u, largest %u\n", z, why,
+                    (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+                    (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
+    const bool absent = gotBytes ? true : strcmp(readWhy, "open") == 0;  // corrupt or not on the card
+#else
+    const bool absent = true;
 #endif
-    misses[missNext] = {z, tx, ty, version};
+    misses[missNext] = {z, tx, ty, version, nowMs(), absent ? RETRY_ABSENT_MS : RETRY_FAILED_MS};
     missNext = (missNext + 1) % 24;
     return nullptr;
   }
@@ -350,15 +494,19 @@ const uint16_t* groundTile(int z, int tx, int ty) {
   slot->ty = ty;
   slot->full = true;
   slot->used = ++useClock;
+#ifdef GROUND_ROADS
+  loadWet(*slot);
+#endif
   return slot->px;
 }
 
-bool groundPixel(int z, int gx, int gy, uint16_t& out) {
+// A tile's pixels, remembering the last one asked for (ground blocks ask for the
+// same tile many times in a row). Valid until the next groundTile call.
+static const uint16_t* tilePx(int z, int tx, int ty) {
   static int lastZ, lastTx = INT32_MIN, lastTy;
   static uint32_t lastVer, lastUse;
   static const uint16_t* last;
-  int tx = gx >> 8, ty = gy >> 8;
-  // Fast path: same tile as last time, and its slot hasn't been reused since.
+  // Same tile as last time, and its slot hasn't been reused since.
   if (!(z == lastZ && tx == lastTx && ty == lastTy && lastVer == version && lastUse == useClock)) {
     last = groundTile(z, tx, ty);
     lastZ = z;
@@ -367,64 +515,200 @@ bool groundPixel(int z, int gx, int gy, uint16_t& out) {
     lastVer = version;
     lastUse = useClock;
   }
-  if (!last) return false;
-  out = last[(gy & 255) * GROUND_TILE + (gx & 255)];
+  return last;
+}
+
+bool groundPixel(int z, int gx, int gy, uint16_t& out) {
+  const uint16_t* t = tilePx(z, gx >> 8, gy >> 8);
+  if (!t) return false;
+  out = t[(gy & 255) * GROUND_TILE + (gx & 255)];
+  return true;
+}
+
+bool groundQuad(int z, int gx, int gy, uint16_t out[4]) {
+  if ((gx & 255) == 255 || (gy & 255) == 255)  // straddles a tile edge
+    return groundPixel(z, gx, gy, out[0]) && groundPixel(z, gx + 1, gy, out[1]) &&
+           groundPixel(z, gx, gy + 1, out[2]) && groundPixel(z, gx + 1, gy + 1, out[3]);
+  const uint16_t* t = tilePx(z, gx >> 8, gy >> 8);
+  if (!t) return false;
+  const uint16_t* p = t + (gy & 255) * GROUND_TILE + (gx & 255);
+  out[0] = p[0];
+  out[1] = p[1];
+  out[2] = p[GROUND_TILE];
+  out[3] = p[GROUND_TILE + 1];
   return true;
 }
 
 // ---------------------------------------------------------------- roads
 
 #ifdef GROUND_ROADS
-// A few road maps in PSRAM; a view rarely spans more than four areas.
+// Road maps in PSRAM, each kept at the detail the view samples it at (shift 0:
+// full, 1: half, 2: quarter, the biggest road class in each cell): zoomed out, a
+// view spans up to ~25 areas, and all of them must fit or walking a row of new
+// ground reloads them from the card over and over.
+static constexpr size_t ROAD_BUDGET = 256 * 1024;
 static struct RoadSlot {
-  int ax, ay;
+  int ax, ay, shift;
   uint32_t ver, used;
   uint8_t* map;  // nullptr: not loaded (or absent: see missing)
+  size_t bytes;
   bool missing;
-} roadSlots[4];
+  uint32_t at, ttl;  // when it went missing, and how long that stands
+} roadSlots[32];
+static size_t roadBytes;
 static uint32_t roadClock;
 
-static const RoadSlot* roadArea(int ax, int ay) {
+// The full map, max-pooled 2^shift times (a new buffer).
+static uint8_t* roadPool(const uint8_t* full, int shift) {
+  const int dim = ROAD_PX >> shift, k = 1 << shift;
+#ifdef ARDUINO_ARCH_ESP32
+  uint8_t* out = (uint8_t*)heap_caps_calloc(dim * dim / 4, 1, MALLOC_CAP_SPIRAM);
+#else
+  uint8_t* out = (uint8_t*)calloc(dim * dim / 4, 1);
+#endif
+  if (out)
+    for (int y = 0; y < ROAD_PX; y++)
+      for (int x = 0; x < ROAD_PX; x++) {
+        const int c = (full[y * (ROAD_PX / 4) + (x >> 2)] >> ((x & 3) * 2)) & 3;
+        if (!c) continue;
+        const int ox = x / k, oy = y / k;
+        uint8_t& o = out[oy * (dim / 4) + (ox >> 2)];
+        const int sh = (ox & 3) * 2;
+        if (c > ((o >> sh) & 3)) o = (o & ~(3 << sh)) | c << sh;
+      }
+  return out;
+}
+
+// As roadPool, taking ownership of full.
+static uint8_t* roadShrink(uint8_t* full, int shift) {
+  if (!shift) return full;
+  uint8_t* out = roadPool(full, shift);
+  free(full);
+  return out;
+}
+
+static void writePooled(int shift, int ax, int ay, const uint8_t* map, size_t n) {
+#ifdef ARDUINO_ARCH_ESP32
+  if (!storeReady) return;
+  char dir[48], path[48];
+  snprintf(dir, sizeof dir, "/ground/roads/s%d", shift);
+  xSemaphoreTake(readLock, portMAX_DELAY);
+  if (!store.exists(dir)) store.mkdir(dir);
+  snprintf(dir, sizeof dir, "/ground/roads/s%d/%d", shift, ax);
+  if (!store.exists(dir)) store.mkdir(dir);
+  roadPathPooled(path, sizeof path, shift, ax, ay);
+  File f = store.open(path, "w");
+  if (f) {
+    const bool ok = f.write(map, n) == n;
+    f.close();
+    if (!ok) store.remove(path);  // a short file would be re-made next time anyway
+  }
+  xSemaphoreGive(readLock);
+#endif
+}
+
+static void roadDrop(RoadSlot& r) {
+  free(r.map);
+  roadBytes -= r.bytes;
+  r = {};
+}
+
+static const RoadSlot* roadArea(int ax, int ay, int shift) {
   for (RoadSlot& r : roadSlots)
-    if (r.ver == version && r.ax == ax && r.ay == ay) {
+    if (r.ver && r.ver != version) roadDrop(r);  // tiles were wiped
+  for (RoadSlot& r : roadSlots)
+    if (r.ver == version && r.ax == ax && r.ay == ay && r.shift == shift) {
+      if (r.missing && nowMs() - r.at >= r.ttl) {
+        roadDrop(r);  // try again
+        break;
+      }
       r.used = ++roadClock;
       return &r;
     }
-  RoadSlot* r = &roadSlots[0];
-  for (RoadSlot& s : roadSlots)
-    if (s.used < r->used) r = &s;
-  free(r->map);
-  *r = {ax, ay, version, ++roadClock, nullptr, true};
+  const size_t need = (size_t)(ROAD_PX >> shift) * (ROAD_PX >> shift) / 4;
+  RoadSlot* r = nullptr;
+  for (;;) {  // room for it: drop the least recently used until it fits and there's an entry
+    RoadSlot* old = nullptr;
+    r = nullptr;
+    for (RoadSlot& e : roadSlots) {
+      if (!e.ver && !r) r = &e;
+      if (e.ver && (!old || e.used < old->used)) old = &e;
+    }
+    if (r && roadBytes + need <= ROAD_BUDGET) break;
+    if (!old) break;
+    roadDrop(*old);
+  }
+  *r = {ax, ay, shift, version, ++roadClock, nullptr, 0, true, 0, 0};
   char path[48];
-  roadPath(path, sizeof path, ax, ay);
   uint8_t* data = nullptr;
-  size_t n = readFile(path, &data);
-  if (n == ROAD_BYTES) {
-    r->map = data;
-    r->missing = false;
-  } else {
-    free(data);
+  GP_T0;
+  size_t n = 0;
+  if (shift) {
+    roadPathPooled(path, sizeof path, shift, ax, ay);
+    n = readFile(path, &data);
+    if (n == need) {
+      r->map = data;
+    } else {
+      free(data);
+      data = nullptr;
+    }
+  }
+  if (!r->map) {
+    roadPath(path, sizeof path, ax, ay);
+    n = readFile(path, &data);
+    if (n == ROAD_BYTES) {
+      r->map = roadShrink(data, shift);
+      if (r->map && shift) writePooled(shift, ax, ay, r->map, need);
+    } else {
+      free(data);
+    }
+  }
+  GP_ADD(pRoadReads, pRoadUs);
+  r->missing = !r->map;
+  if (r->missing) {
+#ifdef ARDUINO_ARCH_ESP32
+    const bool absent = n == 0 && strcmp(readWhy, "open") == 0;  // no road map for this area
+    if (!absent) {
+      static uint32_t roadLogs;
+      if (roadLogs++ < 30)
+        Serial.printf("ground: roads missed (%s), psram free %u, largest %u\n", !storeReady ? "no card yet" : n ? "size" : readWhy,
+                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
+    }
+#else
+    const bool absent = true;
+#endif
+    r->at = nowMs();
+    r->ttl = absent ? RETRY_ABSENT_MS : RETRY_FAILED_MS;
+  }
+  if (r->map) {
+    r->bytes = need;
+    roadBytes += need;
   }
   return r;
 }
 
-int groundRoadAt(int rx, int ry) {
-  static int lastAx = INT32_MIN, lastAy;
+int groundRoadAt(int rx, int ry, int shift) {
+  static int lastAx = INT32_MIN, lastAy, lastShift;
   static uint32_t lastUse;
   static const RoadSlot* last;
+  shift = shift < 0 ? 0 : shift > 2 ? 2 : shift;
   const int ax = rx >> 9, ay = ry >> 9;
-  if (!(ax == lastAx && ay == lastAy && last && last->used == lastUse && last->ver == version)) {
-    last = roadArea(ax, ay);
+  if (!(ax == lastAx && ay == lastAy && shift == lastShift && last && last->used == lastUse &&
+        last->ver == version && !(last->missing && nowMs() - last->at >= last->ttl))) {
+    last = roadArea(ax, ay, shift);
     lastAx = ax;
     lastAy = ay;
+    lastShift = shift;
     lastUse = last->used;
   }
   if (last->missing) return -1;
-  const int x = rx & (ROAD_PX - 1), y = ry & (ROAD_PX - 1);
-  return (last->map[y * (ROAD_PX / 4) + (x >> 2)] >> ((x & 3) * 2)) & 3;
+  const int dim = ROAD_PX >> shift;
+  const int x = (rx & (ROAD_PX - 1)) >> shift, y = (ry & (ROAD_PX - 1)) >> shift;
+  return (last->map[y * (dim / 4) + (x >> 2)] >> ((x & 3) * 2)) & 3;
 }
 #else
-int groundRoadAt(int, int) { return -1; }
+int groundRoadAt(int, int, int) { return -1; }
 #endif
 
 // ---------------------------------------------------------------- downloading
@@ -438,9 +722,10 @@ static constexpr size_t KEEP_FREE = 96 * 1024;  // leave room on flash for every
 // The widest view (ui.cpp groundZoom's floor), which needs the most ground around a plane.
 static constexpr float MIN_SCALE = 0.36f * UI_SCALE_NUM / UI_SCALE_DEN;
 
+enum : uint8_t { PHOTO, ROADS, WATER };
 struct PlanTile {
   uint8_t z;
-  bool roads;  // a road map for this z13 area, not a photo
+  uint8_t kind;  // PHOTO, or for a z13 area its ROADS or WATER map
   int32_t x, y;
   float d;  // distance from home, in tiles at its zoom (for ordering)
   bool have;  // stored: checked once at replan, then kept up to date, so walking
@@ -459,8 +744,11 @@ struct Plan {
 static constexpr uint32_t RETRY_MS = 10UL * 60 * 1000;
 
 static void planPath(char* out, size_t n, const PlanTile& t) {
-  if (t.roads) roadPath(out, n, t.x, t.y);
-  else tilePath(out, n, t.z, t.x, t.y);
+#ifdef GROUND_ROADS
+  if (t.kind == ROADS) return roadPath(out, n, t.x, t.y);
+  if (t.kind == WATER) return waterPath(out, n, t.x, t.y);
+#endif
+  tilePath(out, n, t.z, t.x, t.y);
 }
 static Plan plan;
 
@@ -539,11 +827,13 @@ static void replan(const Settings& cfg) {
         for (int tx = (int)cxf - r; tx <= (int)cxf + r; tx++) {
           float d = (float)hypot(tx + 0.5 - cxf, ty + 0.5 - cyf);
           if (d > reach + 0.71f) continue;  // tile entirely outside
-          if (pass) plan.t[count] = {(uint8_t)z, false, tx, ty, d};
+          if (pass) plan.t[count] = {(uint8_t)z, PHOTO, tx, ty, d};
           count++;
 #ifdef GROUND_ROADS
-          if (z == ROAD_AREA_ZOOM) {  // and its road map, fetched after all the photos
-            if (pass) plan.t[count] = {(uint8_t)z, true, tx, ty, d};
+          if (z == ROAD_AREA_ZOOM) {  // and its road and water maps, fetched after all the photos
+            if (pass) plan.t[count] = {(uint8_t)z, ROADS, tx, ty, d};
+            count++;
+            if (pass) plan.t[count] = {(uint8_t)z, WATER, tx, ty, d};
             count++;
           }
 #endif
@@ -561,7 +851,7 @@ static void replan(const Settings& cfg) {
   }
   std::sort(plan.t, plan.t + count,
             [](const PlanTile& a, const PlanTile& b) {
-              return a.roads != b.roads ? b.roads : a.z != b.z ? a.z < b.z : a.d < b.d;
+              return (a.kind != PHOTO) != (b.kind != PHOTO) ? b.kind != PHOTO : a.z != b.z ? a.z < b.z : a.d < b.d;
             });
 
   plan.lat = roundf(cfg.lat * 100) / 100;
@@ -778,6 +1068,96 @@ static Got downloadRoads(int ax, int ay) {
   }
   return Got::Tile;
 }
+
+// The water map for z13 area (ax, ay): the USGS hydrography layer (sea, bays,
+// lakes, rivers) as one image at z14 detail, stored as how much of each
+// WATER_PX-squared cell is water (tools/ground/fetch.py water_map does the same).
+static uint8_t* waterCount;  // water pixels per cell, 0..16
+static int drawWaterLine(PNGDRAW* d) {
+  if (d->y >= ROAD_PX || d->iWidth != ROAD_PX) return 0;
+  roadPng->getLineAsRGB565(d, roadLine, PNG_RGB565_LITTLE_ENDIAN, 0x000000);  // transparent: black
+  uint8_t* row = waterCount + (d->y / (ROAD_PX / WATER_PX)) * WATER_PX;
+  for (int x = 0; x < ROAD_PX; x++) {
+    const uint16_t c = roadLine[x];
+    if (((c >> 11) + ((c >> 5) & 63) / 2 + (c & 31)) >= 12) row[x / (ROAD_PX / WATER_PX)]++;
+  }
+  return 1;
+}
+
+static Got downloadWater(int ax, int ay) {
+  httpInit();
+  if (!roadPng) {
+    void* mem = heap_caps_malloc(sizeof(PNG), MALLOC_CAP_SPIRAM);
+    if (mem) roadPng = new (mem) PNG();
+  }
+  if (!waterCount) waterCount = (uint8_t*)heap_caps_malloc(WATER_PX * WATER_PX, MALLOC_CAP_SPIRAM);
+  if (!roadPng || !waterCount) return Got::Failed;
+  memset(waterCount, 0, WATER_PX * WATER_PX);
+  const double R = 20037508.342789244, s = 2 * R / (1 << ROAD_AREA_ZOOM);
+  const double x0 = -R + ax * s, x1 = x0 + s, y1 = R - ay * s, y0 = y1 - s;
+  char url[400];
+  snprintf(url, sizeof url,
+           "https://hydro.nationalmap.gov/arcgis/rest/services/nhd/MapServer/export"
+           "?bbox=%.2f,%.2f,%.2f,%.2f&bboxSR=3857&imageSR=3857&size=%d,%d&dpi=32&format=png8&transparent=true"
+           "&layers=show:9,12&f=image",
+           x0, y0, x1, y1, ROAD_PX, ROAD_PX);
+  if (!http->begin(*client, url)) return Got::Failed;
+  http->setTimeout(30000);  // the hydrography server is slow to draw detailed coastline
+  int code = http->GET();
+  http->setTimeout(10000);
+  if (code != 200) {
+    Serial.printf("ground: water failed (%d %s)\n", code, http->errorToString(code).c_str());
+    http->end();
+    return Got::Failed;
+  }
+  int len = http->getSize();
+  size_t cap = len > 0 ? len : 64 * 1024;
+  uint8_t* buf = (uint8_t*)heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
+  size_t n = 0;
+  if (buf) {
+    NetworkClient* st = http->getStreamPtr();
+    uint32_t t0 = millis();
+    while (n < cap && (len < 0 ? http->connected() : (int)n < len) && millis() - t0 < 10000) {
+      int a = st->available();
+      if (a <= 0) {
+        delay(2);
+        continue;
+      }
+      n += st->read(buf + n, a < (int)(cap - n) ? a : cap - n);
+    }
+  }
+  http->end();
+  bool ok = buf && isPng(buf, n) && roadPng->openRAM(buf, (int)n, drawWaterLine) == PNG_SUCCESS;
+  if (ok) {
+    ok = roadPng->getWidth() == ROAD_PX && roadPng->decode(nullptr, 0) == PNG_SUCCESS;
+    roadPng->close();
+  }
+  free(buf);
+  if (!ok) {
+    Serial.printf("ground: water: %u bytes, not a usable image\n", (unsigned)n);
+    return Got::Failed;
+  }
+  constexpr int per = (ROAD_PX / WATER_PX) * (ROAD_PX / WATER_PX);
+  for (int i = 0; i < WATER_PX * WATER_PX; i++) waterCount[i] = (uint8_t)(waterCount[i] * 255 / per);
+  char dir[32], path[48];
+  snprintf(dir, sizeof dir, "/ground/water/%d", ax);
+  if (!store.exists(dir)) {
+    store.mkdir("/ground");
+    store.mkdir("/ground/water");
+    store.mkdir(dir);
+  }
+  waterPath(path, sizeof path, ax, ay);
+  const char* tmp = "/ground/part";
+  File f = store.open(tmp, "w");
+  if (!f) return Got::Failed;
+  size_t w = f.write(waterCount, WATER_PX * WATER_PX);
+  f.close();
+  if (w != (size_t)(WATER_PX * WATER_PX) || !store.rename(tmp, path)) {
+    store.remove(tmp);
+    return Got::Failed;
+  }
+  return Got::Tile;
+}
 #endif
 
 static volatile bool centreOn;
@@ -863,7 +1243,7 @@ void groundDownloadStep() {
 #endif
     plan.next++;
 #ifdef GROUND_ROADS
-    Got got = t.roads ? downloadRoads(t.x, t.y) : download(t.z, t.x, t.y);
+    Got got = t.kind == ROADS ? downloadRoads(t.x, t.y) : t.kind == WATER ? downloadWater(t.x, t.y) : download(t.z, t.x, t.y);
 #else
     Got got = download(t.z, t.x, t.y);  // no road maps planned
 #endif
@@ -907,6 +1287,48 @@ void groundDownloadStep() {
   }
 #if defined(JPEG_CACHE) && !defined(GROUND_ON_SD)
   preloadTiles();
+#endif
+}
+
+// ---------------------------------------------------------------- pooled roads
+
+// Fetch task, once the downloads are done: make the pooled road maps (see
+// roadPathPooled) for every area around home, one area a call, so the screen
+// only ever reads the small files.
+void groundRoadPoolStep() {
+#ifdef GROUND_ROADS
+  static uint32_t doneVer;
+  static int next;
+  if (!storeReady || status.loading || doneVer == version || !plan.t) return;
+  for (; next < plan.count; next++) {
+    const PlanTile& t = plan.t[next];
+    if (t.kind != ROADS || !t.have) continue;
+    char path[48];
+    bool need[3] = {false, false, false};
+    bool any = false;
+    for (int sh = 1; sh <= 2; sh++) {
+      roadPathPooled(path, sizeof path, sh, t.x, t.y);
+      xSemaphoreTake(readLock, portMAX_DELAY);
+      need[sh] = !store.exists(path);
+      xSemaphoreGive(readLock);
+      any |= need[sh];
+    }
+    if (!any) continue;
+    roadPath(path, sizeof path, t.x, t.y);
+    uint8_t* full = nullptr;
+    if (readFile(path, &full) == ROAD_BYTES)
+      for (int sh = 1; sh <= 2; sh++)
+        if (need[sh]) {
+          uint8_t* m = roadPool(full, sh);
+          if (m) writePooled(sh, t.x, t.y, m, (size_t)(ROAD_PX >> sh) * (ROAD_PX >> sh) / 4);
+          free(m);
+        }
+    free(full);
+    next++;
+    return;  // one area a call
+  }
+  doneVer = version;
+  next = 0;
 #endif
 }
 
@@ -984,6 +1406,7 @@ void groundPrefetchStep() {}
 #else
 void groundPrefetch(double, double, float, float, float, float, float) {}
 void groundPrefetchStep() {}
+void groundRoadPoolStep() {}
 void groundDownloadStep() {}
 void groundSetCentre(bool, float, float) {}
 #endif

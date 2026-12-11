@@ -217,7 +217,7 @@ struct Ring {
     for (int i = 0; i < bh; i++) rowTag[i] = INT32_MIN;
   }
   uint8_t* at(int i, int j) { return data + ((size_t)j * bw + i) * stride; }
-  int lastBu = INT32_MIN, lastBv;  // where the view was last time
+  int lastBu0 = INT32_MIN, lastBu1, lastBv0, lastBv1;  // the blocks drawn last time
 };
 
 static inline int wrap(int a, int m) { return ((a % m) + m) % m; }
@@ -325,14 +325,11 @@ static int groundZ = GROUND_ZOOM;
 static float levelScale = 1;
 
 // Bilinear sample of the imagery at fractional tile-pixel coordinates.
-static bool sample(float fx, float fy, int& r, int& g, int& b) {
+__attribute__((optimize("O2"))) static bool sample(float fx, float fy, int& r, int& g, int& b) {
   int x0 = (int)floorf(fx), y0 = (int)floorf(fy);
   int wx = (int)((fx - x0) * 256), wy = (int)((fy - y0) * 256);
   uint16_t c[4];
-  const int z = groundZ;
-  if (!groundPixel(z, x0, y0, c[0]) || !groundPixel(z, x0 + 1, y0, c[1]) || !groundPixel(z, x0, y0 + 1, c[2]) ||
-      !groundPixel(z, x0 + 1, y0 + 1, c[3]))
-    return false;
+  if (!groundQuad(groundZ, x0, y0, c)) return false;
   const int w[4] = {(256 - wx) * (256 - wy), wx * (256 - wy), (256 - wx) * wy, wx * wy};
   int rr = 0, gg = 0, bb = 0;
   for (int i = 0; i < 4; i++) {
@@ -348,8 +345,8 @@ static bool sample(float fx, float fy, int& r, int& g, int& b) {
 
 // Open water at night, from tile pixel (fx, fy) at the drawn level and its
 // neighbours: all alike (smooth), which in the photos tells a grey-green bay
-// from a park of the same colour.
-static bool stillAt(float fx, float fy) {
+// from a park of the same colour. The spread of brightness, -1 off the imagery.
+__attribute__((optimize("O2"))) static int stillAt(float fx, float fy) {
   auto lum = [](int x, int y) -> int {
     uint16_t c;
     if (!groundPixel(groundZ, x, y, c)) return -1;
@@ -365,33 +362,82 @@ static bool stillAt(float fx, float fy) {
   static const int8_t N[9][2] = {{0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, -1}, {1, -1}, {-1, 1}};
   for (const auto& n : N) {
     const int l = lum(x + n[0] * d, y + n[1] * d);
-    if (l < 0) return false;
+    if (l < 0) return -1;
     lo = l < lo ? l : lo;
     hi = l > hi ? l : hi;
   }
-  return hi - lo < 12;
+  return hi - lo;
+}
+
+// 0..256 as v goes from a to b (either way round).
+static inline int ramp(int v, int a, int b) {
+  const int t = (v - a) * 256 / (b - a);
+  return t < 0 ? 0 : t > 256 ? 256 : t;
 }
 
 // The biggest road under a block, from the road map (ground.h): sampled across
 // the block's footprint so 1 px streets aren't missed zoomed out. -1: no road map.
-static int roadUnder(float fx, float fy) {
+__attribute__((optimize("O2"))) static int roadUnder(float fx, float fy) {
   const int k = 1 << (ROAD_ZOOM - groundZ);  // road px per tile px at the drawn level
   const float span = k / levelScale;        // road px across one block
   const float cx = (fx + 0.5f) * k, cy = (fy + 0.5f) * k;
+  // Roads at the detail of the imagery drawn (one cell per tile pixel): every area
+  // a view spans then fits in memory (ground.cpp roadArea).
+  const int shift = ROAD_ZOOM - groundZ;
   int best = -1;
   for (int j = -1; j <= 1; j++)
     for (int i = -1; i <= 1; i++) {
-      const int c = groundRoadAt((int)floorf(cx + i * span / 3), (int)floorf(cy + j * span / 3));
+      const int c = groundRoadAt((int)floorf(cx + i * span / 3), (int)floorf(cy + j * span / 3), shift);
       if (c < 0) return -1;  // an area edge without its map: don't light half a block
       best = c > best ? c : best;
     }
   return best;
 }
 
+// Little retro wave marks on open water, an arch of blocks scattered one per
+// cell on a staggered grid. Fixed to the ground (block coords are global at the
+// drawn scale), the same size on screen at every zoom. 0: none, 1: crest.
+static int waveAt(int bu, int bv) {
+  constexpr int CW = 20, CH = 12;  // blocks per cell
+  static const char* const MARK[2] = {".###.", "#...#"};
+  const int cy = bv >= 0 ? bv / CH : (bv - CH + 1) / CH;
+  const int u = bu + (cy & 1) * CW / 2;  // stagger alternate rows
+  const int cx = u >= 0 ? u / CW : (u - CW + 1) / CW;
+  uint32_t h = (uint32_t)cx * 73856093u ^ (uint32_t)cy * 19349663u;
+  h = (h ^ (h >> 13)) * 0x5bd1e995u;
+  h ^= h >> 15;
+  if ((h & 7) < 2) return 0;  // some cells calm
+  const int lx = u - cx * CW - (1 + (int)((h >> 3) % (CW - 6))), ly = bv - cy * CH - (1 + (int)((h >> 9) % (CH - 3)));
+  if (lx < 0 || lx >= 5 || ly < 0 || ly >= 2) return 0;
+  return MARK[ly][lx] == '#';
+}
+
+// Day grade knobs (the preview overrides them to compare looks): open water
+// under cloud and in sunshine, wave marks by day, and for land a warm shift,
+// saturation (%) and how much the greens are lifted (fifths).
+#ifndef GRADE_WATER_DULL
+#define GRADE_WATER_DULL 54, 82, 88
+#endif
+#ifndef GRADE_WATER_SUN
+#define GRADE_WATER_SUN 44, 92, 100
+#endif
+#ifndef GRADE_WAVE_DAY
+#define GRADE_WAVE_DAY 118, 150, 150
+#endif
+#ifndef GRADE_LAND_WARM
+#define GRADE_LAND_WARM 8
+#endif
+#ifndef GRADE_LAND_SAT
+#define GRADE_LAND_SAT 110
+#endif
+#ifndef GRADE_LAND_GREEN
+#define GRADE_LAND_GREEN 1
+#endif
+
 // One block of satellite ground, graded: a Seattle winter under cloud (less
 // saturated, cooler, hazier), warmer and clearer when the sun is out. Water is
 // the dark, bluish part; town is bright and grey, and gets the lights at night.
-static bool satelliteBlock(int bu, int bv, uint8_t* o) {
+__attribute__((optimize("O2"))) static bool satelliteBlock(int bu, int bv, uint8_t* o) {
   // Block centre in tile pixels at the drawn level; four taps around it, spread
   // to cover the block when zoomed out (no shimmer).
   const float inv = 1 / (2 * levelScale);
@@ -427,20 +473,35 @@ static bool satelliteBlock(int bu, int bv, uint8_t* o) {
   b = b * 196 >> 8;
 #endif
   int L = (r * 77 + g * 150 + b * 29) >> 8;
+  // How much this looks like water, 0..256: graded, not a yes/no, or open water
+  // near the line (surf, grey-green bays) flips block by block into a checkerboard
+  // of dark and light, which shows badly at night.
 #ifdef GROUND_USGS
-  bool water = L < 34 && b >= g + 5;  // dark trees and shadows are green-blue too: blue must lead
+  int wet = ramp(b - g, 2, 8) * ramp(L, 38, 30) >> 8;  // dark trees and shadows are green-blue too: blue must lead
 #else
-  bool water = L < 34 && b >= r;
+  int wet = ramp(b - r, -3, 3) * ramp(L, 38, 30) >> 8;
 #endif
+  // The water map, where there is one, knows: no guessing, and the photo's water
+  // (seams between flight strips, sun glint, surf) is painted over below.
+  const int mapped = groundWetAt(groundZ, fx, fy);
+  if (mapped >= 0) wet = mapped;
   // At night, find the streets and the water the colour test missed (grey-green
   // bays): smooth, dull and not bright.
   int road = -1;
-  if (P.lightsOn) {
+  if (P.lightsOn && mapped < 0) {
     const int mx = r > g ? (r > b ? r : b) : (g > b ? g : b), mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
-    if (!water && L < 105 && mx - mn < 24 && stillAt(fx, fy)) water = true;
-    if (!water) road = roadUnder(fx, fy);
+    if (wet < 256 && L < 110 && mx - mn < 28) {
+      const int spread = stillAt(fx, fy);
+      if (spread >= 0) {
+        const int still = ramp(spread, 18, 6) * ramp(mx - mn, 28, 20) >> 8;
+        const int w = still * ramp(L, 110, 100) >> 8;
+        wet = w > wet ? w : wet;
+      }
+    }
   }
-  int townAmt = water ? 0 : townOf(r, g, b);  // roofs and roads: bright and unsaturated
+  const bool water = wet >= 128;  // for the lights: none on water
+  if (P.lightsOn && !water) road = roadUnder(fx, fy);
+  int townAmt = townOf(r, g, b) * (256 - wet) >> 8;  // roofs and roads: bright and unsaturated
   // Day grade, from winter (desaturated, cool) to sunshine (fuller, warm).
   const int sn = P.sunny256;
   const int kr = 65 + 33 * sn / 256, kg = 58 + 34 * sn / 256, kb = 70 + 16 * sn / 256;
@@ -450,23 +511,32 @@ static bool satelliteBlock(int bu, int bv, uint8_t* o) {
   // Photos: cooler and brighter than the Sentinel-2 grade, and water a lit
   // blue-grey rather than near black.
   day = {day.r - 2 * sn / 256, day.g - 1 * sn / 256, day.b + 4};
-  if (!water) {  // greener: a little everywhere, more where it's already green (trees, grass)
+  {  // greener on land: a little everywhere, more where it's already green (trees, grass)
     int veg = g - (r + b) / 2;
-    veg = veg < 0 ? 0 : veg;
-    day = {day.r - veg / 10, day.g + 1 + veg * 2 / 5, day.b - veg / 10};
+    veg = (veg < 0 ? 0 : veg) * (256 - wet) >> 8;
+    day = {day.r - veg / 10, day.g + (256 - wet) / 256 + veg * GRADE_LAND_GREEN / 5, day.b - veg / 10};
+    const int Ld = (day.r * 77 + day.g * 150 + day.b * 29) >> 8, wm = GRADE_LAND_WARM;
+    day = {Ld + (day.r - Ld) * GRADE_LAND_SAT / 100 + wm, Ld + (day.g - Ld) * GRADE_LAND_SAT / 100 + wm / 3,
+           Ld + (day.b - Ld) * GRADE_LAND_SAT / 100 - wm};
   }
   day = scale(day, 300 + 24 * sn / 256);
-  if (water) day = mix(day, Rgb{70, 96, 116}, 120);
+  day = mix(day, Rgb{70, 96, 116}, 120 * wet >> 8);
 #else
   day = scale(day, 300 + 24 * sn / 256);  // the tiles are dark
 #endif
   // Night: the same ground, as if by moonlight: dark, mostly grey, a little
   // blue, so shorelines, parks and the street grid still read under the lights.
   // Water goes darker still.
-  const int nk = water ? 22 : 48;  // %
+  const int nk = 48 - 26 * wet / 256;  // %
   Rgb night{((2 * L + r) / 3) * nk / 100 + 2, ((2 * L + g) / 3) * nk / 100 + 3,
             ((2 * L + b) / 3) * (nk + 6) / 100 + 6};
   Rgb col = mix(night, day, P.day256);
+  if (mapped > 0) {  // mapped water: one even tone, cooler and clearer in sunshine
+    const Rgb wd = mix(Rgb{GRADE_WATER_DULL}, Rgb{GRADE_WATER_SUN}, sn), wn{8, 11, 18};
+    col = mix(col, mix(wn, wd, P.day256), mapped);
+    // Wave marks on open water: soft by day, a faint glint of moonlight at night.
+    if (mapped > 232 && waveAt(bu, bv)) col = mix(col, mix(Rgb{44, 58, 80}, Rgb{GRADE_WAVE_DAY}, P.day256), 150);
+  }
   int haze = P.hazeAmt + 24 - 34 * sn / 256;
   col = mix(col, P.haze, haze < 16 ? 16 : haze);
   // How built-up the area is, smoothed (the tile's patch map): towns glow up
@@ -533,12 +603,23 @@ static void cloudBlock(int bu, int bv, uint8_t* o) {
 
 // Make sure blocks covering [bu0..bu1] x [bv0..bv1] are current.
 static void ensure(Ring& r, int bu0, int bu1, int bv0, int bv1, void (*fn)(int, int, uint8_t*)) {
-  // Row and column tags only stay consistent while the view slides. After a
-  // jump (a new plane, a new place) a cell's row and column can both look
-  // current without the cell ever having been drawn there: start over.
-  if (r.lastBu == INT32_MIN || abs(bu0 - r.lastBu) > 6 || abs(bv0 - r.lastBv) > 6) r.invalidate();
-  r.lastBu = bu0;
-  r.lastBv = bv0;
+  // A cell is current when its row and column tags both are. That only holds for
+  // rows and columns drawn last time (every cell between them was): forget the
+  // tags of any others, so the view can slide any distance, as after a slow
+  // frame, and still only redo what moved in. (Clearing everything on a big
+  // move made each slow frame cause the next.)
+  if (r.lastBu0 == INT32_MIN) {
+    r.invalidate();
+  } else {
+    for (int i = 0; i < r.bw; i++)
+      if (r.colTag[i] < r.lastBu0 || r.colTag[i] > r.lastBu1) r.colTag[i] = INT32_MIN;
+    for (int j = 0; j < r.bh; j++)
+      if (r.rowTag[j] < r.lastBv0 || r.rowTag[j] > r.lastBv1) r.rowTag[j] = INT32_MIN;
+  }
+  r.lastBu0 = bu0;
+  r.lastBu1 = bu1;
+  r.lastBv0 = bv0;
+  r.lastBv1 = bv1;
   // Only rows and columns that scrolled in need work: at 15 fps that's a strip
   // or two, so don't visit the rest.
   static int dirtyCols[512];
@@ -620,7 +701,12 @@ void cloudsDraw(uint16_t* fb, int16_t fbW, int16_t x0, int16_t y0, int16_t w, in
 
   // Layer px = screen px + origin; written as screen - gox to match the cloud layer.
   const int gox = -(int)floor(groundX), goy = -(int)floor(groundY);
-  const int cox = (int)floorf(cloudX), coy = (int)floorf(cloudY);
+  // Clouds snap to the ground's pixel parity (at most 1 px off, on soft 2x2 blocks):
+  // then every layer's blocks cover the same 2x2 screen pixels, and the blend is
+  // worked out once per block rather than per pixel (see compositeRows).
+  int cox = (int)floorf(cloudX), coy = (int)floorf(cloudY);
+  cox += (cox - gox) & 1;
+  coy += (coy - goy) & 1;
   PROF_BEGIN(PROF_GROUNDBLK);
   ensure(ground, (x0 - gox) >> 1, (x0 + w - 1 - gox) >> 1, (y0 - goy) >> 1, (y0 + h - 1 - goy) >> 1, groundBlock);
   PROF_END(PROF_GROUNDBLK);
@@ -660,45 +746,74 @@ void cloudsDraw(uint16_t* fb, int16_t fbW, int16_t x0, int16_t y0, int16_t w, in
   PROF_END(PROF_COMPOSITE);
 }
 
-static void compositeRows(int ya, int yb) {
+// Per 2x2 block (all layers line up, see cloudsDraw): the ground, its cloud shadow,
+// the cloud over it and the night glow through it. Per pixel: the town light's
+// pinpoint (shadowed and covered like the ground under it), vignette, night tint
+// and dither.
+// One pixel: the block's colour plus the town light's pinpoint or halo, then
+// vignette, night tint and dither, packed to 565.
+__attribute__((always_inline)) static inline uint16_t px565(int r, int g, int b, int lr, int lg, int lb, bool point,
+                                                            int kr, int kg, int kb, int d) {
+  if (lr | lg | lb) {
+    const int sh = point ? 0 : 4;
+    r += lr >> sh;
+    g += lg >> sh;
+    b += lb >> sh;
+  }
+  r = (r * kr >> 8) + d * 2;  // 5-bit channels: a level is 8, so quarter steps of 2
+  g = (g * kg >> 8) + d;      // 6-bit: a level is 4
+  b = (b * kb >> 8) + d * 2;
+  r = r > 255 ? 255 : r;
+  g = g > 255 ? 255 : g;
+  b = b > 255 ? 255 : b;
+  return (uint16_t)((r & 0xF8) << 8 | (g & 0xFC) << 3 | b >> 3);
+}
+
+// The hottest loop on the board: built for speed, not size (the rest is -Os).
+__attribute__((optimize("O2"))) static void compositeRows(int ya, int yb) {
   uint16_t* const fb = F.fb;
-  const int fbW = F.fbW, x0 = F.x0, y0 = F.y0, w = F.w, h = F.h, gox = F.gox, goy = F.goy, cox = F.cox,
-            coy = F.coy;
-  for (int y = ya; y < yb; y++) {
+  const int fbW = F.fbW, x0 = F.x0, y0 = F.y0, w = F.w, h = F.h, gox = F.gox, goy = F.goy, coy = F.coy;
+  const bool clouds = P.clouds, lights = P.lightsOn, night = P.night256;
+  const int shadowK = P.shadowK, lightsOn = P.lightsOn;
+  constexpr int V = 60 * UI_SCALE_NUM / UI_SCALE_DEN;  // a light vignette at the top and bottom, like a lens
+  for (int y = ya; y < yb;) {
+    // This block row covers one screen row, or two when both are ours.
+    const int rows = (((y0 + y - goy) & 1) == 0 && y + 1 < yb) ? 2 : 1;
     const uint8_t* gRow = ground.at(0, wrap((y0 + y - goy) >> 1, ground.bh));
     const uint8_t* cRow = cloud.at(0, wrap((y0 + y - coy) >> 1, cloud.bh));
     const uint8_t* sRow = cloud.at(0, wrap(((y0 + y - coy) >> 1) + P.shadowDy, cloud.bh));
-    // A light vignette at the top and bottom edges, like a lens.
-    constexpr int V = 60 * UI_SCALE_NUM / UI_SCALE_DEN;
-    float fy = 1;
-    if (y < V) fy = 1 - (1 - y / (float)V) * (1 - y / (float)V);
-    else if (y > h - V) fy = 1 - (1 - (h - y) / (float)V) * (1 - (h - y) / (float)V);
-    const int vk = 256 - (int)((1 - fy) * P.vignette);
-    const int kr = vk, kg = vk * F.tintG >> 8, kb = vk * F.tintB >> 8;  // vignette and night tint
-    uint16_t* out = fb + (y0 + y) * fbW + x0;
-    const int dy = (y & 1) << 1;
-    for (int x = 0; x < w; x++) {
+    int kr[2], kg[2], kb[2], dy[2];
+    uint16_t* out[2] = {nullptr, nullptr};
+    for (int i = 0; i < rows; i++) {
+      const int yy = y + i;
+      float fy = 1;
+      if (yy < V) fy = 1 - (1 - yy / (float)V) * (1 - yy / (float)V);
+      else if (yy > h - V) fy = 1 - (1 - (h - yy) / (float)V) * (1 - (h - yy) / (float)V);
+      const int vk = 256 - (int)((1 - fy) * P.vignette);
+      kr[i] = vk;
+      kg[i] = vk * F.tintG >> 8;  // vignette and night tint
+      kb[i] = vk * F.tintB >> 8;
+      dy[i] = (yy & 1) << 1;
+      out[i] = fb + (y0 + yy) * fbW + x0;
+    }
+    for (int x = 0; x < w;) {
+      const int cols = (((x0 + x - gox) & 1) == 0 && x + 1 < w) ? 2 : 1;
       const uint8_t* g = gRow + gSlot[x];
       int r = g[0], gg = g[1], b = g[2];
-      if (g[3] && P.lightsOn) {  // town light: a point in one pixel of the block, a faint halo in the rest
-        int l = g[3] * P.lightsOn >> 8;
-        if (g[4] != ((x & 1) | dy)) l >>= 4;
-        r += P.light.r * l >> 8;
-        gg += P.light.g * l >> 8;
-        b += P.light.b * l >> 8;
-      }
-      if (P.clouds) {
-        int sa = sRow[sSlot[x] + 3];
-        if (sa && P.shadowK) {
-          int k = 256 - (sa * P.shadowK >> 8);
+      int keep = 256;  // how much of a town light under here survives shadow and cloud
+      if (clouds) {
+        const int sa = sRow[sSlot[x] + 3];
+        if (sa && shadowK) {
+          const int k = 256 - (sa * shadowK >> 8);
           r = r * k >> 8;
           gg = gg * k >> 8;
           b = b * k >> 8;
+          keep = k;
         }
         const uint8_t* c = cRow + cSlot[x];
-        if (int a = c[3]) {
+        if (const int a = c[3]) {
           int cr = c[0], cg = c[1], cb = c[2];
-          if (P.night256) {  // towns glow up through the deck
+          if (night) {  // towns glow up through the deck
             cr += P.glow.r * g[5] >> 8;
             cg += P.glow.g * g[5] >> 8;
             cb += P.glow.b * g[5] >> 8;
@@ -706,17 +821,31 @@ static void compositeRows(int ya, int yb) {
           r += (cr - r) * a >> 8;
           gg += (cg - gg) * a >> 8;
           b += (cb - b) * a >> 8;
+          keep = keep * (256 - a) >> 8;
         }
       }
-      const int d = DITHER[(x & 1) | dy];
-      r = (r * kr >> 8) + d * 2;  // 5-bit channels: a level is 8, so quarter steps of 2
-      gg = (gg * kg >> 8) + d;    // 6-bit: a level is 4
-      b = (b * kb >> 8) + d * 2;
-      r = r > 255 ? 255 : r;
-      gg = gg > 255 ? 255 : gg;
-      b = b > 255 ? 255 : b;
-      out[x] = (uint16_t)((r & 0xF8) << 8 | (gg & 0xFC) << 3 | b >> 3);
+      // Town light: a point in one pixel of the block, a faint halo in the rest.
+      const int lAll = lights && g[3] ? (g[3] * lightsOn >> 8) * keep >> 8 : 0;
+      const int lr = P.light.r * lAll >> 8, lg = P.light.g * lAll >> 8, lb = P.light.b * lAll >> 8;
+      const int p = g[4];  // which pixel of the block (by screen parity) has the point
+      if (rows == 2 && cols == 2) {
+        const int q0 = x & 1, q1 = q0 ^ 1;  // dy[0] is 0 or 2, dy[1] the other
+        uint16_t* o0 = out[0] + x;
+        uint16_t* o1 = out[1] + x;
+        o0[0] = px565(r, gg, b, lr, lg, lb, p == (q0 | dy[0]), kr[0], kg[0], kb[0], DITHER[q0 | dy[0]]);
+        o0[1] = px565(r, gg, b, lr, lg, lb, p == (q1 | dy[0]), kr[0], kg[0], kb[0], DITHER[q1 | dy[0]]);
+        o1[0] = px565(r, gg, b, lr, lg, lb, p == (q0 | dy[1]), kr[1], kg[1], kb[1], DITHER[q0 | dy[1]]);
+        o1[1] = px565(r, gg, b, lr, lg, lb, p == (q1 | dy[1]), kr[1], kg[1], kb[1], DITHER[q1 | dy[1]]);
+      } else {
+        for (int i = 0; i < rows; i++)
+          for (int j = 0; j < cols; j++) {
+            const int q = ((x + j) & 1) | dy[i];
+            out[i][x + j] = px565(r, gg, b, lr, lg, lb, p == q, kr[i], kg[i], kb[i], DITHER[q]);
+          }
+      }
+      x += cols;
     }
+    y += rows;
   }
 }
 
