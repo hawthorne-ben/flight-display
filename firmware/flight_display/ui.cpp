@@ -731,32 +731,42 @@ static void formatClock(const struct tm& t, bool clock24, char* out, size_t n) {
   snprintf(out, n, *ampm ? "%s %s" : "%s", hm, ampm);
 }
 
-// Flight progress under the city names: origin code, a line flown in the
-// brand colour with the aircraft's position on it, destination code; and
-// below, when it lands. False if there isn't enough to place it.
-static bool drawProgress(const Flight& f, const Brand& b, const UiStatus& st) {
-  if (isnan(f.lat) || isnan(f.originLat) || isnan(f.destLat)) return false;
-  float flown = geoDistNm(f.originLat, f.originLon, f.lat, f.lon);
-  float left = geoDistNm(f.lat, f.lon, f.destLat, f.destLon);
-  if (flown + left < 1) return false;
-  float p = flown / (flown + left);
+static void thousands(uint32_t v, char* out, size_t n);
+static float distIn(float nm, uint8_t u);
+static const char* distUnit(uint8_t u);
 
-  const int16_t y = U(142) + dyRoute, lineY = y - U(6);
-  int16_t x0 = drawText(COL_X, y, &Mono16, MUTED, f.origin) + U(8);
-  int16_t x1 = RIGHT - textWidth(&Mono16, f.dest) - U(8);
+// How far the flight goes, under the city names: the two codes at the card's edges,
+// joined by a line with the distance in the middle. Where along it the aircraft is
+// isn't shown: home is near one end of most flights, so it was always full or empty.
+// False if an end isn't known.
+static bool drawDistance(const Flight& f, const Brand& b) {
+  if (isnan(f.originLat) || isnan(f.destLat)) return false;
+  const float route = geoDistNm(f.originLat, f.originLon, f.destLat, f.destLon);
+  if (route < 1) return false;
+
+  const uint8_t units = settingsGet().units;
+  char num[16];
+  thousands((uint32_t)lroundf(distIn(route, units)), num, sizeof num);
+  const char* unit = distUnit(units);
+
+  const int16_t y = U(142) + dyRoute, lineY = y - U(6), dot = U(3), th = U(2) / 2 + 1;
+  const int16_t x0 = drawText(COL_X, y, &Mono16, MUTED, f.origin) + U(8);
+  const int16_t x1 = RIGHT - textWidth(&Mono16, f.dest) - U(8);
   drawText(x1 + U(8), y, &Mono16, MUTED, f.dest);
-  int16_t px = x0 + (int16_t)lroundf((x1 - x0) * p);
-  for (int16_t x = px; x < x1; x += U(4)) c->fillRect(x, lineY, U(2), U(2) / 2, MUTED);  // to go: dotted
-  c->fillRect(x0, lineY - U(1), px - x0, U(3), b.accent);  // flown: solid
-  c->fillCircle(x0, lineY, U(3), b.accent);
-  c->drawCircle(x1, lineY, U(3), MUTED);
-  c->drawCircle(px, lineY, U(4), BG);  // the aircraft: same size as the end dots, white
-  c->fillCircle(px, lineY, U(3), TEXT);
 
+  // The card is see-through, so the line stops either side of the distance.
+  const int16_t wNum = textWidth(&Mono16, num), w = wNum + U(4) + textWidth(&Mono12, unit);
+  const int16_t xl = (x0 + x1 - w) / 2, l0 = xl - U(8), l1 = xl + w + U(8);
+  drawText(xl, y, &Mono16, TEXT, num);
+  drawText(xl + wNum + U(4), y, &Mono12, MUTED, unit);
+  c->fillRect(x0, lineY - th / 2, l0 - x0, th, b.accent);
+  c->fillRect(l1, lineY - th / 2, x1 - l1, th, b.accent);
+  c->fillCircle(x0, lineY, dot, b.accent);
+  c->fillCircle(x1, lineY, dot, b.accent);
   return true;
 }
 
-// Returns true if the progress line was drawn.
+// Returns true if the distance line was drawn.
 static bool drawRouteBlock(const Flight& f, const Brand& b, const UiStatus& st) {
   const int16_t y = U(116) + dyRoute, y2 = U(142) + dyRoute;
   if (f.route == Lookup::Known && *f.origin && *f.dest) {
@@ -784,7 +794,7 @@ static bool drawRouteBlock(const Flight& f, const Brand& b, const UiStatus& st) 
     x = drawArrow(x + gap, y - font->capHeight / 2 - 1, arrow, b.accent);
     drawFitted(x + gap, y, font, TEXT, to, wTo);
 
-    if (drawProgress(f, b, st)) return true;
+    if (drawDistance(f, b)) return true;
     x = drawText(COL_X, y2, &Mono16, MUTED, f.origin);
     x = drawArrow(x + U(6), y2 - U(6), U(16), MUTED, U(5));
     drawText(x + U(6), y2, &Mono16, MUTED, f.dest);
@@ -1214,7 +1224,7 @@ static void layoutCard(const Snapshot* s, const UiStatus& st) {
   dyRoute = y - U(98);  // top of the route line's capitals
   const bool hasRoute = f.route == Lookup::Known && *f.origin && *f.dest;
   if (hasRoute) {
-    dyType = U(146) + dyRoute + 14 - U(168);  // under the progress line
+    dyType = U(146) + dyRoute + 14 - U(168);  // under the distance line
     y = U(187) + dyType;
   } else if (f.route != Lookup::Pending) {
     dyType = dyRoute;
