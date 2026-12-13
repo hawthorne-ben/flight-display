@@ -4,7 +4,7 @@
 # step skips what's already done, so it's safe to stop and run again.
 #   nohup caffeinate -is tools/sprites/batch.sh > tools/sprites/raw/batch.log 2>&1 &
 cd "$(dirname "$0")/../.."
-G="uv run -q --with google-genai --with pillow python -I tools/sprites/generate.py"
+G="uv run -q --with google-genai --with pillow --with numpy --with scipy python -I tools/sprites/generate.py"
 B="uv run -q --with pillow --with numpy --with scipy python -I tools/sprites/build.py"
 echo "== start $(date)"
 $G describe

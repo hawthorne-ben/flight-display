@@ -54,8 +54,10 @@ def fuselage(m, p):
 
     def section(y):
         if y < nose:  # rounded nose, a little low
-            k = math.sqrt(max(0.0, 1 - (1 - y / nose) ** 2))
-            zc = -0.18 * R * (1 - y / nose)
+            # "taper" (default 0.5, a plain round cap): higher is more pointed; "droop": how
+            # far the tip sits below the centreline, so the crown slopes and the chin stays flat.
+            k = max(0.0, 1 - (1 - y / nose) ** 2) ** p.get("taper", 0.5)
+            zc = -p.get("droop", 0.18) * R * (1 - y / nose) ** (1 if "droop" not in p else 1.6)
         elif y > 1 - tail:  # tapering, upswept tail
             t = (y - (1 - tail)) / tail
             k = 1 - 0.82 * smooth(t) if t < 1 else 0.18
@@ -198,6 +200,11 @@ def build(p):
                 prop(m, (x, le_y + e["len"] * 0.3 - e["len"] / 2 - 0.005, cz), e["prop"], e.get("blades", 4))
             else:
                 cylinder(m, (x, le_y - e["len"] * 0.25, ez - e["r"] * 1.25), e["len"], e["r"], NACELLE)
+    if p["engines"].get("rear"):  # engines on pylons beside the rear fuselage (CRJ)
+        e = p["engines"]
+        zc, _, top, _ = section(e["rear"] + e["len"] * 0.5)
+        for side in (1, -1):
+            cylinder(m, (side * (R + e["r"] * 1.4), e["rear"], zc + top * 0.35), e["len"], e["r"], NACELLE)
     if p["engines"].get("nose_prop"):
         prop(m, (0, -0.004, -0.1 * R), p["engines"]["nose_prop"], p["engines"].get("blades", 2))
     # Fin, then the tailplane (on the fin's tip for a T-tail).

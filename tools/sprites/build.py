@@ -73,6 +73,13 @@ def key(path):
     # Pull the edge in half a pixel: the outermost ring is mostly background.
     alpha = np.clip((alpha - 0.15) / 0.85, 0, 1)
     rgb[alpha == 0] = 0
+    # Keep only the aircraft: anything not joined to the largest shape (a logo the
+    # model drew floating under the belly, a stray mark) is background.
+    from scipy import ndimage
+    labels, n = ndimage.label(ndimage.binary_dilation(alpha > 0.3, iterations=2))
+    if n > 1:
+        sizes = ndimage.sum(np.ones_like(alpha), labels, range(1, n + 1))
+        alpha = np.where(labels == 1 + int(np.argmax(sizes)), alpha, 0).astype(alpha.dtype)
     return rgb, alpha
 
 
@@ -319,7 +326,7 @@ def main():
 # Per board: the sprite size (ES3C43P: the open sky left of the text card, in 2x2
 # blocks; Feather: about 91% of the sky panel's width)
 # and the filesystem image it goes in (assets/fs/<LOGO_PX>, see board.h).
-BOARDS = {"es3c43p": (156, "72"), "feather": (84, "44")}
+BOARDS = {"es3c43p": (312, "72"), "feather": (84, "44")}
 
 
 def install(keyed, fleet):
