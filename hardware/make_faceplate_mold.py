@@ -7,6 +7,15 @@
     uv run hardware/make_faceplate_mold.py          # 2/3 size: hardware/model/faceplate_mold_67pct.{stl,3mf,png}
     uv run hardware/make_faceplate_mold.py --scale=1   # the real plate: faceplate_mold_100pct.*
     uv run hardware/make_faceplate_mold.py --test   # the 2 in test piece: faceplate_mold.{stl,3mf,png}
+    uv run hardware/make_faceplate_mold.py --tpu --scale=0.5   # TPU mold: faceplate_mold_tpu_50pct.*
+    uv run hardware/make_faceplate_mold.py --tpu --scale=1 --thick=3   # thin full-size colour test
+
+TPU (--tpu): PLA molds crack when flexed off the casting. A TPU one (95A) peels off
+instead, so it can be sturdier: 2.4 mm walls, a 1.6 mm floor, a hollow window island
+with 1.6 mm walls that folds inward. Print at 0.2 mm,
+floor on the bed, 2 walls / 100% infill isn't needed: 3 perimeters and 30% gyroid.
+For the full-size plate, sit it in a snug box (or anything flat) when pouring so the
+floor doesn't sag under the mix.
 
 Two-thirds size by default (--scale=1 for the real 150 x 100 mm plate). The mold is deliberately thin
 (WALL, FLOOR) and the window island is a hollow tube (ISLAND_WALL), open top and
@@ -45,13 +54,14 @@ OUT = Path(__file__).parent / "model"
 import sys
 
 TEST = "--test" in sys.argv
+TPU = "--tpu" in sys.argv
 # Plate scale for the flexible mold: 1.0 is the real 150 x 100 mm plate.
 SIZE = float(next((x.split("=")[1] for x in sys.argv if x.startswith("--scale=")), "0.67"))
 if not TEST:
     fp.PLATE_W, fp.PLATE_H = fp.FULL_W * SIZE, fp.FULL_H * SIZE
     fp.WIN_W, fp.WIN_H = fp.FULL_WIN_W * SIZE, fp.FULL_WIN_H * SIZE
     fp.WIN_CY = fp.PLATE_H / 2 - fp.FULL_WIN_TOP * SIZE - fp.WIN_H / 2
-NAME = "faceplate_mold" if TEST else f"faceplate_mold_{round(SIZE * 100)}pct"
+NAME = "faceplate_mold" if TEST else f"faceplate_mold{'_tpu' if TPU else ''}_{round(SIZE * 100)}pct"
 
 # Flexible mold: as thin as a 0.4 mm nozzle prints reliably. Two perimeters for
 # walls, three 0.2 mm layers for the floor, and barely any rim above the fill
@@ -60,10 +70,16 @@ FLOOR = 1.0 if TEST else 0.6   # under the cavity
 EXCESS = 5.0 if TEST else 1.0  # wall above the fill line
 WALL = 2.0 if TEST else 0.8    # side walls
 ISLAND_WALL = None if TEST else 0.8  # window island as a tube this thick (None: solid)
+TAB = None
+if TPU:  # flexible material: sturdier walls, a rim to grip, pull tabs
+    FLOOR, EXCESS, WALL, ISLAND_WALL = 1.6, 1.0, 2.4, 1.6
+    TAB = None  # no pull tabs: TPU peels from the rim fine
 MARK_W, MARK_D = 0.6, 0.4  # fill-line groove on the outside walls
 DRAFT = 2.0       # degrees, on the cavity walls and the window island
 
-THICK = fp.THICK
+THICK = float(next((x.split("=")[1] for x in sys.argv if x.startswith("--thick=")), fp.THICK))
+if THICK != fp.THICK:
+    NAME += f"_{THICK:g}mm"
 
 
 def cavity_and_island():
@@ -105,7 +121,13 @@ def build():
     box = fp.slab(outer_w, outer_h, outer_r, -FLOOR, top)
     mark = (fp.slab(outer_w + 2, outer_h + 2, outer_r + 1, THICK - MARK_W / 2, THICK + MARK_W / 2)
             - fp.slab(outer_w - 2 * MARK_D, outer_h - 2 * MARK_D, outer_r - MARK_D, THICK - 1, THICK + 1))
-    mold = box - (cavity - island) - (mark if TEST else fp.Manifold())
+    mold = box - (cavity - island) - (mark if TEST or TPU else fp.Manifold())
+    if TAB:  # a flat tab off each short end, on the bed (no overhang), to peel the wall away
+        w, reach, t = TAB
+        length = reach + WALL / 2
+        for side in (1, -1):
+            tab = fp.slab(length, w, min(w / 2, 4.0), -FLOOR, -FLOOR + t)
+            mold = mold + tab.translate([side * (outer_w / 2 - WALL / 2 + length / 2), 0, 0])
     if ISLAND_WALL:  # hollow the island right through, floor included, so it squeezes in
         # The island's own shape, inset by its wall all the way up, chamfer included.
         t, C, w = tan(radians(DRAFT)), fp.CHAMFER, ISLAND_WALL
