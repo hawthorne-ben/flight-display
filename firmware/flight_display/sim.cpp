@@ -7,6 +7,7 @@
 
 #include "night.h"
 #include "ground.h"
+#include "scene.h"
 #include "settings.h"
 
 namespace {
@@ -40,6 +41,7 @@ void where(float& lat, float& lon) {
   }
 }
 uint32_t version = 1;
+int8_t swipe;  // a pretend swipe waiting: 1 right (back in time), -1 left
 char buf[96];
 uint8_t len = 0;
 
@@ -47,6 +49,8 @@ const char* HELP =
     "sim commands (nothing is saved; reboot clears):\n"
     "  sim                     show what's simulated\n"
     "  sim off                 back to real everything\n"
+    "  sim swipe right|left    as if swiped: earlier or later flights\n"
+    "  sim sprites             check every plane on the SD card against the index\n"
     "  sim cover <0-100>       cloud cover %%, or 'sim cover real'\n"
     "  sim time <HH:MM>        today at that local time (sun and clock follow)\n"
     "  sim time <YYYY-MM-DD> <HH:MM>   a date too, e.g. 2026-06-21 13:00\n"
@@ -188,6 +192,8 @@ void command(char* line) {
       }
     }
   }
+  else if (word(p, "sprites")) sceneCheckSprites(), changed = false;
+  else if (word(p, "swipe")) swipe = word(p, "left") ? -1 : 1, changed = false;
   else if (word(p, "cover")) {
     if (word(p, "real")) sim.cover = -1;
     else if (sscanf(p, "%d", &a) == 1) sim.cover = a < 0 ? 0 : a > 100 ? 100 : a;
@@ -242,6 +248,14 @@ void simPoll() {
 }
 
 uint32_t simVersion() { return version; }
+
+bool simTouchNext(TouchEvent& e) {
+  if (!swipe) return false;
+  e = TouchEvent{};
+  e.gesture = swipe > 0 ? Gesture::SwipeRight : Gesture::SwipeLeft;
+  swipe = 0;
+  return true;
+}
 
 time_t simTime() {
   if (!sim.timeSet) return time(nullptr);

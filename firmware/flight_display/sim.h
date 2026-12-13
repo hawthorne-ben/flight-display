@@ -5,12 +5,15 @@
 #include <time.h>
 
 #include "flights.h"
+#include "touch.h"
 #include "ui.h"
 
 // Read and act on any serial input. Call from loop().
 void simPoll();
 // Bumps whenever the simulation changes, so the screen redraws.
 uint32_t simVersion();
+// A swipe typed at the console, if one is waiting.
+bool simTouchNext(TouchEvent& e);
 // The time to use: simulated if set, else real.
 time_t simTime();
 // Override what the UI sees: sun, clouds, clock.

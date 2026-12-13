@@ -272,7 +272,9 @@ struct Brand {
 };
 
 static Brand brandFor(const Flight& f) {
-  Brand b{airlineFor(f.callsign), ACCENT};
+  char cs[9];
+  brandCallsign(f, cs);
+  Brand b{airlineFor(cs), ACCENT};
   if (b.airline) b.accent = rgb24(b.airline->rgb);
   return b;
 }
@@ -310,7 +312,7 @@ static void drawClock(const Snapshot* s, const UiStatus& st) {
   uint16_t dot = 0;
   if (!st.wifi) dot = BAD;
   else if (s && (!s->ok || st.nowMs - s->updatedMs > STALE_AFTER_MS)) dot = ACCENT;
-  if (dot) c->fillCircle(x - U(10), y - U(10), U(3), dot);
+  if (dot && st.timeValid) c->fillCircle(x - U(10), y - U(10), U(3), dot);  // not beside "--:--"
 }
 
 // The plane sits in the middle of the sky panel; the ground under it is where it is.
@@ -640,7 +642,9 @@ static bool airlineCallsign(const char* cs) {
 // airlines in the table, else a neutral tile with the operator's 3-letter code,
 // so every airline flight has something in that spot.
 static void drawLogo(int16_t x, int16_t y, const Flight& f, const Brand& b) {
-  if (const uint16_t* px = logoFor(f.callsign, BG_RGB)) {
+  char cs[9];
+  brandCallsign(f, cs);
+  if (const uint16_t* px = logoFor(cs, BG_RGB)) {
     c->drawRGBBitmap(x, y, px, LOGO_PX, LOGO_PX);
     return;
   }
@@ -1110,7 +1114,9 @@ static void renderPanel(const Snapshot* s, const UiStatus& st) {
   } else {
     const Flight& f = s->flights[0];
     char icao[4] = "";
-    if (airlineCallsign(f.callsign)) strlcpy(icao, f.callsign, sizeof icao);
+    char cs[9];
+    brandCallsign(f, cs);
+    if (airlineCallsign(cs)) strlcpy(icao, cs, sizeof icao);
     PROF_BEGIN(PROF_AIRCRAFT);
     sceneDraw(c->getBuffer(), SCREEN_W, sceneW, SCREEN_H, planeX, sky.sunElevDeg, st.nowMs, f.speedKt, f.typeCode,
               icao, planeType(f.typeCode, f.speedKt).family);
@@ -1283,9 +1289,9 @@ static float listInk(int16_t x, int16_t y) {
   float best = 0;
   for (int row = -1; row <= 1; row++) {
     const float cy = row * 6.0f, dy = fabsf(y - cy);
-    // dot at x = -7, line from x = -2 to 9; both 1.6 px in radius
-    const float dDot = sqrtf((x + 7.0f) * (x + 7.0f) + dy * dy);
-    const float lx = x < -2 ? -2.0f : x > 9 ? 9.0f : (float)x;
+    // dot at x = -8, line from x = -3 to 8: centred on the disc
+    const float dDot = sqrtf((x + 8.0f) * (x + 8.0f) + dy * dy);
+    const float lx = x < -3 ? -3.0f : x > 8 ? 8.0f : (float)x;
     const float dLine = sqrtf((x - lx) * (x - lx) + dy * dy);
     const float d = fminf(dDot, dLine);
     best = fmaxf(best, fminf(1.0f, fmaxf(0.0f, 2.1f - d)));
@@ -1326,8 +1332,8 @@ static void drawGear(uint8_t alpha) {
   gearUp = alpha > 0;
   if (!gearUp) return;
   gearCx = CARD_X + CARD_W - 18 - GEAR_R;
-  gearCy = cardY + 18 + GEAR_R;
-  listCx = gearCx - 2 * GEAR_R - 22;  // the stats list, left of it, with room between for a finger
+  gearCy = cardY + cardH - CARD_PAD - SerifSemi36.capHeight / 2;  // level with the clock
+  listCx = gearCx - 2 * GEAR_R - 14;  // the stats list, left of it, clear of the clock
   drawIconDisc(listCx, gearCy, alpha, false);
   drawIconDisc(gearCx, gearCy, alpha, true);
 }
@@ -1473,16 +1479,22 @@ void uiRender(const Snapshot* s, const UiStatus& st, bool full) {
 
 void uiSlide(const Snapshot* s, const UiStatus& st, int8_t dir) {
   constexpr size_t N = (size_t)SCREEN_W * SCREEN_H;
-  static uint16_t *from, *to;  // 768 KB each, kept for the next swipe (PSRAM: malloc puts big blocks there)
-  if (!from) from = (uint16_t*)malloc(N * 2);
-  if (!to) to = (uint16_t*)malloc(N * 2);
   const uint16_t* shown = displayShownBuffer();
 #ifndef ARDUINO_ARCH_ESP32
   shown = nullptr;  // the preview renders stills
 #endif
-  if (!c || !c->getBuffer() || !from || !to || !shown) return uiRender(s, st, true);
-  memcpy(from, shown, N * 2);
+  if (!c || !c->getBuffer() || !shown) return uiRender(s, st, true);
+  // Draw the new screen first, so its sprite loads while memory is free. Then 768 KB
+  // each for the two screens, only while they slide: most of the free PSRAM.
   renderCardFrame(s, st, true);
+  uint16_t* from = (uint16_t*)malloc(N * 2);
+  uint16_t* to = (uint16_t*)malloc(N * 2);
+  if (!from || !to) {  // no room: just show it
+    free(from), free(to);
+    displayPushRect(c->getBuffer(), 0, 0, SCREEN_W, SCREEN_H);
+    return;
+  }
+  memcpy(from, shown, N * 2);
   memcpy(to, c->getBuffer(), N * 2);
   // Ease out over ~0.3 s: each step only copies rows from the two frames.
 #ifdef ARDUINO_ARCH_ESP32
@@ -1509,6 +1521,7 @@ void uiSlide(const Snapshot* s, const UiStatus& st, int8_t dir) {
     if (u >= 1) break;
   }
 #endif
+  free(from), free(to);
 }
 #else
 void uiRender(const Snapshot* s, const UiStatus& st, bool full) {
@@ -1546,7 +1559,8 @@ void uiRender(const Snapshot* s, const UiStatus& st, bool full) {
 #if !CARD_UI
 bool uiGearHit(int16_t, int16_t) { return false; }
 bool uiListHit(int16_t, int16_t) { return false; }
-void uiRenderStats(const Stats&, uint8_t, float, bool, const UiStatus&) {}
+void uiRenderStats(const Stats&, uint8_t, uint8_t, float, bool, const UiStatus&) {}
+int uiStatsViewHit(int16_t, int16_t) { return -1; }
 int uiStatsRangeHit(int16_t, int16_t) { return -1; }
 void uiSlide(const Snapshot* s, const UiStatus& st, int8_t) { uiRender(s, st, true); }
 bool uiLiveButtonHit(int16_t, int16_t) { return false; }  // no touch on the column layout
@@ -1703,7 +1717,7 @@ void uiRenderSettingsLink(const NetInfo& n, const UiStatus& st) {
 #if CARD_UI
 // ---------------------------------------------------------------- stats page
 
-static constexpr int16_t SEL_X = 462, SEL_Y = 28, SEL_W = 300, SEL_H = 48;
+static constexpr int16_t SEL_X = 478, SEL_Y = 28, SEL_W = 285, SEL_H = 48;
 static const char* const kRangeNames[STAT_RANGES] = {"Day", "Week", "Month"};
 
 int uiStatsRangeHit(int16_t x, int16_t y) {
@@ -1762,17 +1776,109 @@ static void drawStatRow(int16_t x, int16_t y, int16_t maxBar, const StatRow& row
   drawText(x + (w < 8 ? 8 : w) + 8, y + 36, &Mono12, MUTED, n);
 }
 
-void uiRenderStats(const Stats& s, uint8_t range, float sel, bool haveLog, const UiStatus& st) {
+// The three views, named where a title would be; the one showing is lit.
+static const char* const kViewNames[STAT_VIEWS] = {"Common", "International", "Rare"};
+static constexpr int16_t VIEW_X = 40, VIEW_Y = 62, VIEW_GAP = 22;
+
+int uiStatsViewHit(int16_t x, int16_t y) {
+  if (y < 14 || y >= VIEW_Y + 20) return -1;
+  int16_t at = VIEW_X;
+  for (int v = 0; v < STAT_VIEWS; v++) {
+    const int16_t w = textWidth(&SerifSemi22, kViewNames[v]);
+    if (x >= at - VIEW_GAP / 2 && x < at + w + VIEW_GAP / 2) return v;
+    at += w + VIEW_GAP;
+  }
+  return -1;
+}
+
+// "B77W" -> "777-300ER": the aircraft as people say it.
+static const char* statType(const char* code) {
+  static const char* const map[][2] = {
+      {"B737", "737-700"},   {"B738", "737-800"},   {"B739", "737-900"}, {"B38M", "737 MAX 8"}, {"B39M", "737 MAX 9"},
+      {"B3XM", "737 MAX 10"}, {"B752", "757-200"},  {"B753", "757-300"}, {"A319", "A319"},      {"A320", "A320"},
+      {"A321", "A321"},      {"A19N", "A319neo"},   {"A20N", "A320neo"}, {"A21N", "A321neo"},   {"BCS1", "A220-100"},
+      {"BCS3", "A220-300"},  {"E75L", "Embraer 175"}, {"E75S", "Embraer 175"}, {"E170", "Embraer 170"},
+      {"E190", "Embraer 190"}, {"E195", "Embraer 195"}, {"E290", "E190-E2"}, {"E295", "E195-E2"},
+      {"DH8D", "Dash 8"},    {"DH8C", "Dash 8"},    {"CRJ2", "CRJ200"},  {"CRJ7", "CRJ700"},    {"CRJ9", "CRJ900"},
+      {"BLCF", "Dreamlifter"}, {"A337", "Beluga XL"}, {"C5M", "C-5 Galaxy"}, {"P8", "P-8 Poseidon"}, {"E3TF", "E-3 AWACS"},
+      {"E6", "E-6 Mercury"}, {"F18S", "F/A-18"},    {"F18H", "F/A-18"},  {"F35", "F-35"},       {"F16", "F-16"},
+      {"F15", "F-15"},       {"F22", "F-22"},       {"V22", "V-22 Osprey"}, {"P3", "P-3 Orion"}, {"H60", "Black Hawk"},
+      {"H47", "Chinook"},    {"B17", "B-17"},       {"B29", "B-29"},     {"B25", "B-25"},       {"P51", "P-51 Mustang"},
+      {"GLID", "Glider"},    {"BALL", "Balloon"},   {"DHC6", "Twin Otter"},
+  };
+  for (auto& m : map)
+    if (!strcmp(m[0], code)) return m[1];
+  const char* f = friendlyType(code);
+  return f ? f : code;
+}
+
+// "Today", "Yesterday", "Thursday", "Dec 3".
+static void dayName(uint32_t at, const struct tm& now, char* out, size_t n) {
+  time_t t = at;
+  struct tm d, noon = now;
+  localtime_r(&t, &d);
+  noon.tm_hour = 12, noon.tm_min = noon.tm_sec = 0;
+  struct tm dn = d;
+  dn.tm_hour = 12, dn.tm_min = dn.tm_sec = 0;
+  const long days = lround(difftime(mktime(&noon), mktime(&dn)) / 86400);
+  if (days <= 0) strlcpy(out, "Today", n);
+  else if (days == 1) strlcpy(out, "Yesterday", n);
+  else if (days < 7) strftime(out, n, "%A", &d);
+  else {
+    char mon[8];
+    strftime(mon, sizeof mon, "%b", &d);
+    snprintf(out, n, "%s %d", mon, d.tm_mday);
+  }
+}
+
+// One airline (or aircraft): who, then what and when.
+static void drawTailRow(int16_t x, int16_t y, const TailRow& row, bool counted, const UiStatus& st) {
+  constexpr int16_t logo = 38, w = 336 - logo - 14;
+  const char* type = statType(row.type);
+  if (*row.op) {
+    StatRow s{};
+    strlcpy(s.op, row.op, sizeof s.op);
+    s.color = row.color;
+    drawMiniLogo(x, y, logo, s);
+  } else {
+    c->fillRoundRect(x, y, logo, logo, logo / 5, DIVIDER);
+    drawCenteredIn(x, logo, y + (logo + Mono12.capHeight) / 2, &Mono12, TEXT, *row.name ? "MIL" : row.type);
+  }
+  x += logo + 14;
+  drawFitted(x, y + 16, &SerifReg18, TEXT, *row.name ? row.name : type, w - (counted ? 40 : 0));
+  char day[16], sub[64], many[16];
+  dayName(row.last, st.now, day, sizeof day);
+  if (counted) {
+    thousands(row.count, many, sizeof many);
+    drawRight(x + w, y + 36, &Mono12, MUTED, many);
+  }
+  if (*row.name) snprintf(sub, sizeof sub, "%s " AA_DOT " %s", type, day);
+  else strlcpy(sub, day, sizeof sub);
+  drawFitted(x, y + 36, &Mono12, MUTED, sub, w - (counted ? 40 : 0));
+}
+
+void uiRenderStats(const Stats& s, uint8_t view, uint8_t range, float sel, bool haveLog, const UiStatus& st) {
   if (!c || !c->getBuffer()) return;
   beginFrame(st, 0, 0, SCREEN_W, SCREEN_H);
   c->fillScreen(BG);
   constexpr int16_t L = 40, R = 424;  // the two columns: airlines, aircraft
   constexpr uint16_t BAR = rgb(150, 162, 180);
 
-  drawText(L, 66, &SerifSemi36, TEXT, "Overhead");
+  int16_t vx = VIEW_X;
+  for (int v = 0; v < STAT_VIEWS; v++)
+    vx = drawText(vx, VIEW_Y, &SerifSemi22, v == view ? TEXT : blend565(BG, MUTED, 140), kViewNames[v]) + VIEW_GAP;
+  const Tail& tail = s.tail;
   static const char* const spans[STAT_RANGES] = {"day", "week", "month"};
   char sub[64];
   if (!haveLog) snprintf(sub, sizeof sub, "Needs the SD card to keep a log");
+  else if (view == VIEW_INTL)
+    snprintf(sub, sizeof sub, "%u foreign airline%s in the last %s, rarest first", tail.intlAll, tail.intlAll == 1 ? "" : "s", spans[range]);
+  else if (view == VIEW_RARE)
+  {
+    struct tm now = st.now;
+    const bool young = s.firstAt && difftime(mktime(&now), s.firstAt) < 25 * 86400;  // too soon to say "a month"
+    snprintf(sub, sizeof sub, "%u seen no more than twice %s", tail.rareAll, young ? "so far" : "a month");
+  }
   else {
     char n[16];
     thousands(s.total, n, sizeof n);
@@ -1793,6 +1899,13 @@ void uiRenderStats(const Stats& s, uint8_t range, float sel, bool haveLog, const
   if (!s.total) {
     drawCenteredIn(0, SCREEN_W, 290, &SerifReg22, MUTED,
                    haveLog ? "Nothing logged yet" : "No log on this display");
+  } else if (view != VIEW_COMMON) {
+    const TailRow* rows = view == VIEW_INTL ? tail.intl : tail.rare;
+    const int n = view == VIEW_INTL ? tail.nIntl : tail.nRare, half = Tail::ROWS / 2;
+    for (int i = 0; i < n; i++) drawTailRow(i < half ? L : R, 128 + i % half * 47, rows[i], view == VIEW_INTL, st);
+    if (!n)
+      drawCenteredIn(0, SCREEN_W, 290, &SerifReg22, MUTED,
+                     view == VIEW_INTL ? "No foreign airlines yet" : "Nothing out of the ordinary");
   } else {
     constexpr int16_t y0 = 128, rowH = 47, logo = 38;  // logo spans the label and its bar
     for (int i = 0; i < s.nAirlines; i++) {

@@ -17,6 +17,8 @@ void historyNote(const Flight& f, time_t now);
 int historyCount();
 // logbook.cpp, at boot: add an older entry (call oldest first).
 void historyRestore(const PastFlight& p);
+// Forget every entry (the settings page's "Clear history").
+void historyClear();
 // 0 = the newest. Null past the end.
 const PastFlight* historyAt(int i);
 // Index of the entry with this id, or -1 once it has dropped off the end.

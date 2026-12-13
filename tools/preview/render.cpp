@@ -25,6 +25,10 @@ static const char* outName;
 bool displayBegin() { return true; }
 void displaySetBrightness(uint8_t) {}
 uint16_t* displayDrawBuffer(int16_t, int16_t, int16_t, int16_t) { return nullptr; }
+void brandCallsign(const Flight& f, char* out) {  // flights.cpp isn't in the preview
+  if (f.brand[0]) snprintf(out, 9, "%.3s%s", f.brand, f.callsign + 3);
+  else strlcpy(out, f.callsign, 9);
+}
 const uint16_t* displayShownBuffer() { return nullptr; }
 void displayPush(uint16_t* px);
 // The UI pushes every frame as a rectangle; a whole-screen one is a sample.
@@ -364,12 +368,12 @@ int main(int argc, char** argv) {
     }
     ss.total = 1204;
     outName = "26b_stats_week.ppm";
-    uiRenderStats(ss, STAT_WEEK, STAT_WEEK, true, st);
+    uiRenderStats(ss, VIEW_COMMON, STAT_WEEK, STAT_WEEK, true, st);
     outName = "26c_stats_sliding.ppm";
-    uiRenderStats(ss, STAT_MONTH, 1.55f, true, st);
+    uiRenderStats(ss, VIEW_COMMON, STAT_MONTH, 1.55f, true, st);
     Stats empty{};
     outName = "26d_stats_empty.ppm";
-    uiRenderStats(empty, STAT_DAY, STAT_DAY, true, st);
+    uiRenderStats(empty, VIEW_COMMON, STAT_DAY, STAT_DAY, true, st);
   }
 #endif
   {

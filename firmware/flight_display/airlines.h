@@ -16,5 +16,10 @@ struct Airline {
 // nullptr if the callsign has no known airline prefix (GA tail numbers, unknown carriers).
 const Airline* airlineFor(const char* callsign);
 
+// For a bare prefix ("DLH"): a known airline based outside the US.
+bool airlineForeign(const char* op);
+// ...a business-jet or charter fleet rather than an airline.
+bool airlineCharter(const char* op);
+
 // "ASA1234" -> "AS 1234" when known, else the callsign as-is.
 void flightNumber(const char* callsign, char* out, size_t n);

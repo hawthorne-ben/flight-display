@@ -56,7 +56,7 @@
 #define FETCH_INTERVAL_MS 15000  // feed poll period; be polite to the free API
 #define QUIET_FETCH_INTERVAL_MS 60000  // ...and during quiet hours
 // Testing touch history: seed one made-up past flight at the first poll. Set to 0 to ship.
-#define HISTORY_DEMO 1
+#define HISTORY_DEMO 0
 #define MAX_FLIGHTS 6            // shown flight + best others, per snapshot
 #define MAX_TRACKED 40           // aircraft considered per poll (closest first)
 #define HOLD_MAX_MS 20000        // longest a new flight waits for its route/type before showing anyway
@@ -83,7 +83,7 @@
 #define TASK_STALL_MS (5UL * 60 * 1000)  // flight task silent this long while online: reboot
 
 #define ROUTE_CACHE 24
-#define TYPE_CACHE 24
+#define TYPE_CACHE 48  // also holds SkyWest airframes' brands
 #define ROUTE_TTL_MS (6UL * 3600 * 1000)    // callsign -> route
 #define UNKNOWN_TTL_MS (1UL * 3600 * 1000)  // re-ask about unknown callsigns/airframes after this
 

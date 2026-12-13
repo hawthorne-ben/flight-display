@@ -126,6 +126,13 @@ footer{text-align:center;font-size:12px;color:var(--muted);margin-top:24px}foote
 <details><summary>Recent restarts and updates</summary><ul id="otaHist" class="hint"></ul></details>
 </section>
 
+<section>
+<h2>History</h2>
+<p class="hint">The past month of flights, for swiping back and the stats page.</p>
+<button id="histClear" type="button">Clear history</button>
+<div class="msg" id="histMsg"></div>
+</section>
+
 <footer><div id="foot"></div><div id="sky"></div>
 <div>Ground imagery: <a href="https://s2maps.eu" target="_blank" rel="noopener">Sentinel-2 cloudless</a> by EOX IT Services GmbH
 (contains modified Copernicus Sentinel data 2023). Weather: <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a>.</div></footer>
@@ -328,6 +335,13 @@ $('savePrefs').onclick=async()=>{
 
 $('otaCheck').onclick=async()=>{
   try{await fetch('/api/ota/check',{method:'POST'});setMsg($('otaMsg'),'Checking...','');}catch(e){setMsg($('otaMsg'),'Couldn\'t reach the display.','bad');}
+};
+
+$('histClear').onclick=async()=>{
+  if(!confirm('Clear all flight history and stats? This can\'t be undone.'))return;
+  try{const r=await fetch('/api/history/clear',{method:'POST'});const j=await r.json();
+    setMsg($('histMsg'),j.ok?'History cleared.':'Couldn\'t clear it.',j.ok?'good':'bad');}
+  catch(e){setMsg($('histMsg'),'Couldn\'t reach the display.','bad');}
 };
 
 fillHours();

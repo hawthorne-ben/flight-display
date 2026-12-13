@@ -1,12 +1,13 @@
 // The sky panel, stylised: always above the clouds. A banded sky with the sun
-// or moon and stars, two ranges of distant mountains, and a cloud sea in true
+// or moon and stars, Mount Rainier behind two ranges of hills, and a cloud sea in true
 // perspective that streams back past the plane along its track. The camera is
 // the one the aircraft sprites were drawn from (12 degrees down, the plane
 // heading toward the viewer's lower right), so plane and scenery agree.
 //
 // Only two things vary: the time of day (palette, from the sun's elevation) and
 // how full the cloud sea is, which drifts slowly between partly and fully
-// covered. No weather and no ground.
+// covered. No weather and no ground. After dark the plane's lights come on: wingtips,
+// strobes and a red beacon.
 //
 // The aircraft is a pre-drawn sprite per type and livery (tools/sprites, on the
 // filesystem in /sprites), drawn at one sprite pixel per 2x2 screen block.
@@ -17,6 +18,8 @@
 
 // Load the sprites into memory. Call after logosBegin() (it mounts the filesystem).
 void sceneBegin();
+// Print any sprite on the SD card that differs from the filesystem's index (takes ~10 s).
+void sceneCheckSprites();
 
 // A dark glass panel over the scene (the text card): x, y, w, h in screen pixels
 // (even), corner radius r, darkened 75% toward bg. w = 0 for none.

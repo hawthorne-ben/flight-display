@@ -99,15 +99,17 @@ static int8_t slideDir;
 static uint32_t lastTouchMs;   // any gesture: shows the settings gear for a while
 static constexpr uint32_t GEAR_IN_MS = 200, GEAR_SHOW_MS = 8000, GEAR_OUT_MS = 400;
 
-static Stats stats[STAT_RANGES];  // tallied when the stats page opens
+static Stats* stats;  // one per range, in PSRAM; tallied when the stats page opens
 static bool statsLogged;
-static uint8_t statRange = STAT_WEEK;
+static uint8_t statRange = STAT_WEEK, statView = VIEW_COMMON;
 
 static void openStats(uint32_t now, const UiStatus& st) {
+  if (!stats) stats = (Stats*)ps_calloc(STAT_RANGES, sizeof(Stats));
+  if (!stats) return;
   statsLogged = logbookStats(time(nullptr), stats);
   overlay = Overlay::Stats;
   overlayUntilMs = now + SETTINGS_QR_MS;
-  uiRenderStats(stats[statRange], statRange, statRange, statsLogged, st);
+  uiRenderStats(stats[statRange], statView, statRange, statRange, statsLogged, st);
 }
 
 // Slide the selector's highlight to `to`, easing out, then settle on it.
@@ -119,9 +121,9 @@ static void switchRange(uint8_t to, const UiStatus& st) {
     float k = (millis() - t0) / 180.0f;
     if (k >= 1) break;
     k = 1 - (1 - k) * (1 - k);
-    uiRenderStats(stats[to], to, from + (to - from) * k, statsLogged, st);
+    uiRenderStats(stats[to], statView, to, from + (to - from) * k, statsLogged, st);
   }
-  uiRenderStats(stats[to], to, to, statsLogged, st);
+  uiRenderStats(stats[to], statView, to, to, statsLogged, st);
 }
 
 static uint8_t gearAlpha(uint32_t now) {
@@ -151,7 +153,7 @@ static bool handleTouch(uint32_t now, const UiStatus& st) {
   int pos = histId ? historyFind(histId) : -1;
   if (histId && (pos < 0 || now - histTouchMs > HISTORY_IDLE_MS)) pos = -1, changed = true, slideDir = -1;
   TouchEvent e;
-  while (touchNext(e)) {
+  while (touchNext(e) || simTouchNext(e)) {
     if (netInfo().mode == NetMode::Setup) continue;
     if (overlay == Overlay::SettingsLink) {  // a tap closes it, or starts Wi-Fi setup
       if (e.gesture != Gesture::Tap) continue;
@@ -161,7 +163,16 @@ static bool handleTouch(uint32_t now, const UiStatus& st) {
       changed = true;
       continue;
     }
-    if (overlay == Overlay::Stats) {  // a tap on the selector picks a range; elsewhere, back
+    if (overlay == Overlay::Stats) {  // a swipe or a tap on its name picks a view, the selector a range; elsewhere, back
+      int v = e.gesture == Gesture::Tap         ? uiStatsViewHit(e.x, e.y)
+              : e.gesture == Gesture::SwipeLeft  ? (statView + 1 < STAT_VIEWS ? statView + 1 : statView)
+              : e.gesture == Gesture::SwipeRight ? (statView ? statView - 1 : 0)
+                                                 : -1;
+      if (v >= 0) {
+        overlayUntilMs = now + SETTINGS_QR_MS;
+        if (v != statView) statView = v, uiRenderStats(stats[statRange], statView, statRange, statRange, statsLogged, st);
+        continue;
+      }
       if (e.gesture != Gesture::Tap) continue;
       int r = uiStatsRangeHit(e.x, e.y);
       if (r >= 0) {

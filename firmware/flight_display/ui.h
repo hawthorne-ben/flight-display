@@ -51,9 +51,11 @@ bool uiListHit(int16_t x, int16_t y);
 // Stats page: airlines and aircraft for one range. `sel` is where the range
 // selector's highlight sits (0 day .. 2 month; fractional while it slides).
 // `haveLog` false: no SD card to keep a log on.
-void uiRenderStats(const Stats& s, uint8_t range, float sel, bool haveLog, const UiStatus& st);
+void uiRenderStats(const Stats& s, uint8_t view, uint8_t range, float sel, bool haveLog, const UiStatus& st);
 // The range under (x, y) on the stats page's selector, or -1.
 int uiStatsRangeHit(int16_t x, int16_t y);
+// The view (StatView) whose name is under (x, y), or -1.
+int uiStatsViewHit(int16_t x, int16_t y);
 // True if (x, y) is on the settings screen's "Change Wi-Fi" button.
 bool uiWifiButtonHit(int16_t x, int16_t y);
 // True if (x, y) is on the "back to live" button shown with a past flight.

@@ -46,6 +46,11 @@ void historyNote(const Flight& f, time_t now) {
 
 int historyCount() { return count; }
 
+void historyClear() {
+  newest = -1;
+  count = 0;
+}
+
 void historyRestore(const PastFlight& p) {
   if (!ring) ring = (PastFlight*)calloc(CAP, sizeof(PastFlight));
   if (!ring) return;

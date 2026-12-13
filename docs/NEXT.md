@@ -1,6 +1,6 @@
 # Where things stand (2026-12-10)
 
-Board 1 (ES3C43P) runs everything below. Board 2 is still on an old build.
+Board 1 (ES3C43P) runs everything below. Board 2 is still on an old build, on purpose.
 None of it is committed yet.
 
 ## Liveries: done
@@ -26,7 +26,8 @@ download watchdog bug; no board runs it, and "latest" is 0.4.1.
   built sprites and contact sheets are gitignored), preview changes. Check
   `git status` for anything that shouldn't go in. The `.gitignore` "Local secrets"
   section wasn't added by Claude; leave it as it is.
-- Flash board 2: firmware (`pio run -e es3c43p -t upload`) and filesystem
+- Not needed to ship: board 2 becomes the dev/personal unit. Once board 1 ships,
+  assemble it, then flash firmware (`pio run -e es3c43p -t upload`) and filesystem
   (`tools/fs/flash.sh s3 <port>`).
 
 ## Touch, as built

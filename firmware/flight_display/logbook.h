@@ -9,6 +9,7 @@
 
 #include "flights.h"
 #include "history.h"
+#include "tail.h"
 
 // setup(), after the scene has mounted the SD card: reloads recent on-screen
 // history into history.cpp.
@@ -33,8 +34,13 @@ struct Stats {
   uint8_t nAirlines, nTypes;
   uint32_t total;      // passes in the window
   uint32_t firstAt;    // earliest pass on record (0 if none)
+  Tail tail;           // International and Rare
 };
+enum StatView : uint8_t { VIEW_COMMON, VIEW_INTL, VIEW_RARE, STAT_VIEWS };
 enum StatRange : uint8_t { STAT_DAY, STAT_WEEK, STAT_MONTH, STAT_RANGES };
 // Tallies the last day, week and month in one pass over the files.
 // Returns false without an SD card.
 bool logbookStats(time_t now, Stats out[STAT_RANGES]);
+// The settings page: deletes every log file and empties the swipe-back history.
+// Returns the number of files deleted. loop() only (it uses the SD card).
+int logbookClear();

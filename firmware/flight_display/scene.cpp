@@ -6,12 +6,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-
-#include "board.h"
+#include "config.h"  // SKY_STEP_MS; includes board.h
 
 #ifdef ARDUINO_ARCH_ESP32
 #include <LittleFS.h>
 #include <esp_heap_caps.h>
+#include <esp_rom_crc.h>
+#include <esp_task_wdt.h>
 #ifdef GROUND_ON_SD
 // Sprites live on the SD card and load when a flight needs one: the SD bus
 // doesn't stall the RGB panel the way flash reads do, and PSRAM holds only a few.
@@ -124,6 +125,37 @@ static void makeRidge(int16_t* out, int base, int amp, uint32_t seed) {
   free(tmp);
 }
 
+// Mount Rainier, behind the ridges. It's far enough off never to move. One byte a
+// block: 0 sky, 1 rock in shade, 2 lit rock, 3 snow in shade, 4 lit snow.
+static uint8_t* rainier;
+static int rainierW, rainierH;
+static void makeRainier() {
+  // Height along the skyline, as seen from Seattle: Little Tahoma is the shoulder on the left.
+  static const float prof[][2] = {{-1, 0}, {-0.82f, 0.08f}, {-0.68f, 0.22f}, {-0.58f, 0.40f}, {-0.51f, 0.59f},
+      {-0.48f, 0.60f}, {-0.41f, 0.46f}, {-0.31f, 0.60f}, {-0.22f, 0.82f}, {-0.15f, 0.94f}, {-0.06f, 1}, {0.04f, 1},
+      {0.12f, 0.95f}, {0.17f, 0.94f}, {0.27f, 0.78f}, {0.38f, 0.58f}, {0.52f, 0.38f}, {0.68f, 0.20f}, {0.84f, 0.08f}, {1, 0}};
+  const float k = BH / 240.0f;
+  rainierW = (int)(156 * k), rainierH = (int)(42 * k);
+  rainier = (uint8_t*)bigAlloc(rainierW * rainierH);
+  if (!rainier) return;
+  memset(rainier, 0, rainierW * rainierH);
+  for (int x = 0; x < rainierW; x++) {
+    const float u = 2 * (x + 0.5f) / rainierW - 1;
+    int i = 0;
+    while (u > prof[i + 1][0]) i++;
+    const float h = prof[i][1] + (prof[i + 1][1] - prof[i][1]) * (u - prof[i][0]) / (prof[i + 1][0] - prof[i][0]);
+    const float snow = 0.30f + 0.08f * sinf(u * 29) + 0.05f * sinf(u * 61 + 1);  // glaciers reach down in tongues
+    for (int y = rainierH - (int)lroundf(h * rainierH); y < rainierH; y++) {
+      const float e = 1 - (y + 0.5f) / rainierH, down = 1 - e;  // height, and distance below the summit
+      // Ribs fan out from the broad summit; the sun is to the right.
+      const float fan = (u - 0.02f) / (0.22f + 0.8f * down);
+      const bool lit = fan + 0.32f * sinf(fan * 11 + 2.5f * down) > -0.12f;
+      const bool rib = down > 0.28f && sinf(fan * 13 + 1.1f) > 1.25f - 0.75f * down;  // rock shows through lower down
+      rainier[y * rainierW + x] = (e > snow && !rib ? 3 : 1) + lit;
+    }
+  }
+}
+
 struct Star {
   int16_t x, y;
   uint8_t bright;
@@ -186,6 +218,7 @@ static void setup(int16_t w, int16_t h) {
   }
   makeRidge(ridges[0], HY + 1, BH * 30 / 240, 4);
   makeRidge(ridges[1], HY + 2, BH * 16 / 240, 2);
+  makeRainier();
   rngState = 5;
   for (int i = 0; i < NPUFF; i++) puffs[i] = {frand() * 2 - 1, frand(), 0.35f + frand() * 0.45f, frand()};
   qsort(puffs, NPUFF, sizeof(Puff), byV);  // by depth on the deck tile: drawn in order without sorting
@@ -204,6 +237,7 @@ struct SpriteFile {
   const uint8_t* data;  // null until loaded, where they live on the SD card
   size_t n;
   uint32_t used;        // frame it was last drawn, for evicting
+  uint32_t failedMs;    // when it last failed to load, 0 if it didn't
 };
 static SpriteFile* sprites;
 static int spriteCount;
@@ -257,7 +291,11 @@ static void loadAliases() {
 }
 
 #ifdef SPRITES_ON_SD
+#if SPRITE_FULLRES
+static constexpr int CACHED = 5;  // sprites kept loaded at once (~80 KB each at full resolution)
+#else
 static constexpr int CACHED = 8;  // sprites kept loaded at once (~20 KB each)
+#endif
 static uint32_t frameNo;
 
 static bool mountSd() {
@@ -318,36 +356,77 @@ static bool syncToSd(const char* index) {
 static bool ensureLoaded(SpriteFile* s) {
   s->used = ++frameNo;
   if (s->data) return true;
+  const uint32_t t0 = millis();
+  if (s->failedMs && t0 - s->failedMs < 5000) return false;  // try again in a while, not every frame
   int loaded = 0;
-  SpriteFile* oldest = nullptr;
-  for (int i = 0; i < spriteCount; i++)
-    if (sprites[i].data) {
-      loaded++;
-      if (!oldest || sprites[i].used < oldest->used) oldest = &sprites[i];
-    }
-  if (loaded >= CACHED && oldest) {
+  for (int i = 0; i < spriteCount; i++) loaded += sprites[i].data != nullptr;
+  auto evict = [&] {
+    SpriteFile* oldest = nullptr;
+    for (int i = 0; i < spriteCount; i++)
+      if (sprites[i].data && (!oldest || sprites[i].used < oldest->used)) oldest = &sprites[i];
+    if (!oldest) return false;
     free((void*)oldest->data);
     oldest->data = nullptr;
-  }
+    loaded--;
+    return true;
+  };
+  while (loaded >= CACHED && evict()) {}
   char path[48];
   snprintf(path, sizeof path, "/sprites/%s.spr", s->name);
   File f = SD.open(path, "r");
-  if (!f) return false;
-  uint8_t* buf = (uint8_t*)bigAlloc(f.size());
-  if (buf && f.size() > 12 && f.read(buf, f.size()) == f.size() && !memcmp(buf, "SPR1", 4)) {
-    s->n = f.size();
+  const size_t n = f ? f.size() : 0;
+  uint8_t* buf = nullptr;
+  if (n > 12)
+    do buf = (uint8_t*)bigAlloc(n);
+    while (!buf && evict());  // short of memory: the other planes make room
+  const bool ok = buf && f.read(buf, n) == n && !memcmp(buf, "SPR1", 4);
+  if (f) f.close();
+  if (ok) {
+    s->n = n;
     s->data = buf;
-  } else {
-    free(buf);
+    s->failedMs = 0;
+    Serial.printf("scene: loaded %s, %u KB in %lu ms\n", s->name, (unsigned)(n / 1024), (unsigned long)(millis() - t0));
+    return true;
   }
-  f.close();
-  if (!s->data) {
-    Serial.printf("scene: can't read %s from the SD card\n", s->name);
-    s->n = 0;  // don't try it every frame
-  }
-  return s->data != nullptr;
+  Serial.printf("scene: can't load %s: %s (%u KB; PSRAM %u KB free, largest piece %u KB)\n", s->name,
+                n <= 12 ? "can't open it" : buf ? "bad read" : "no memory", (unsigned)(n / 1024),
+                (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024),
+                (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) / 1024));
+  free(buf);
+  s->failedMs = millis() | 1;
+  return false;
 }
 #endif
+
+// Every sprite on the card against the size and CRC in the filesystem's index.
+void sceneCheckSprites() {
+#ifdef SPRITES_ON_SD
+  size_t len = 0;
+  char* index = (char*)readAll("/sprites/index.txt", &len);
+  if (!index) return;
+  int good = 0, bad = 0;
+  char* save = nullptr;
+  for (char* line = strtok_r(index, "\n", &save); line; line = strtok_r(nullptr, "\n", &save)) {
+    char name[16], path[48];
+    unsigned size = 0, want = 0;
+    if (sscanf(line, "%15s %u %x", name, &size, &want) != 3) continue;
+    snprintf(path, sizeof path, "/sprites/%s.spr", name);
+    File f = SD.open(path, "r");
+    const size_t n = f ? f.size() : 0;
+    uint8_t* buf = n ? (uint8_t*)bigAlloc(n) : nullptr;
+    const size_t got = buf ? f.read(buf, n) : 0;
+    esp_task_wdt_reset();  // all of them take longer than the watchdog allows
+    const uint32_t crc = buf ? esp_rom_crc32_le(0, buf, got) : 0;
+    if (f) f.close();
+    free(buf);
+    if (n == size && got == size && crc == want) good++;
+    else bad++, Serial.printf("scene: BAD %s: size %u of %u, read %u, crc %08x, should be %08x\n", name, (unsigned)n, size,
+                              (unsigned)got, (unsigned)crc, want);
+  }
+  free(index);
+  Serial.printf("scene: checked the card: %d sprites good, %d bad\n", good, bad);
+#endif
+}
 
 void sceneBegin() {
 #ifdef SPRITES_ON_SD
@@ -469,8 +548,10 @@ static const SpriteFile* pickSprite(const char* type, const char* icao, PlaneFam
   return nullptr;
 }
 
+static const uint8_t *tintG, *tintB;  // the night tint (sceneSetTint)
+
 // Over the block buffer, centred at (cx, cy) blocks, lit by the palette.
-static void drawSprite(const SpriteFile* s, int cx, int cy, Rgb tint) {
+[[maybe_unused]] static void drawSprite(const SpriteFile* s, int cx, int cy, Rgb tint) {
   const uint8_t* d = s->data;
   uint16_t w, h;
   memcpy(&w, d + 4, 2);
@@ -505,6 +586,132 @@ static void drawSprite(const SpriteFile* s, int cx, int cy, Rgb tint) {
       r = r > 255 ? 255 : r, g = g > 255 ? 255 : g, b = b > 255 ? 255 : b;
       row[bx] = (uint16_t)((r & 0xF8) << 8 | (g & 0xFC) << 3 | b >> 3);
     }
+  }
+}
+
+#if SPRITE_FULLRES
+// Over the screen itself, one sprite pixel per screen pixel, centred at (cx, cy)
+// screen pixels, for screen rows [ya, yb) only (this band's).
+static void drawSpriteFull(const SpriteFile* s, uint16_t* fb, int16_t fbW, int16_t w, int cx, int cy, Rgb tint,
+                           int ya, int yb) {
+  const uint8_t* d = s->data;
+  uint16_t sw, sh;
+  memcpy(&sw, d + 4, 2);
+  memcpy(&sh, d + 6, 2);
+  const uint8_t* rows = d + 12;
+  const uint8_t* body = rows + 4 * sh;
+  const int kr = (int)(tint.r * 256), kg = (int)(tint.g * 256), kb = (int)(tint.b * 256);
+  const int ox = cx - sw / 2, oy = cy - sh / 2;
+  for (int y = 0; y < sh; y++) {
+    uint16_t x0, x1;
+    memcpy(&x0, rows + 4 * y, 2);
+    memcpy(&x1, rows + 4 * y + 2, 2);
+    const int n = x1 - x0;
+    if (n <= 0) continue;
+    const uint8_t* col = body;
+    const uint8_t* alp = body + 2 * n;
+    body += 3 * n;
+    const int sy = oy + y;
+    if (sy < ya) continue;
+    if (sy >= yb) break;
+    uint16_t* row = fb + sy * fbW;
+    for (int i = 0; i < n; i++) {
+      const int sx = ox + x0 + i;
+      if (sx < 0 || sx >= w) continue;
+      const int a = alp[i];
+      if (!a) continue;
+      uint16_t c;
+      memcpy(&c, col + 2 * i, 2);
+      int sr = ((c >> 11) << 3) * kr >> 8, sg = (((c >> 5) & 63) << 2) * kg >> 8, sb = ((c & 31) << 3) * kb >> 8;
+      uint16_t v;
+      if (a == 255) {
+        v = (uint16_t)(((sr > 255 ? 255 : sr) & 0xF8) << 8 | ((sg > 255 ? 255 : sg) & 0xFC) << 3 | (sb > 255 ? 255 : sb) >> 3);
+      } else {
+        const uint16_t dst = row[sx];  // edge pixel: over the (already tinted) sky
+        const int dr = (dst >> 11) << 3, dg = ((dst >> 5) & 63) << 2, db = (dst & 31) << 3;
+        int r = sr + dr * (255 - a) / 255, g = sg + dg * (255 - a) / 255, b = sb + db * (255 - a) / 255;
+        r = r > 255 ? 255 : r, g = g > 255 ? 255 : g, b = b > 255 ? 255 : b;
+        v = (uint16_t)((r & 0xF8) << 8 | (g & 0xFC) << 3 | b >> 3);
+      }
+      if (tintG) v = (v & 0xF800) | (tintG[(v >> 5) & 63] << 5) | tintB[v & 31];
+      row[sx] = v;
+    }
+  }
+}
+#endif
+
+// ---------------------------------------------------------------- lights
+// After dark: green and red at the wingtips (the near wing is the right one), white
+// strobes beside them, and a red beacon on the spine. Positions are in 312ths of the
+// sprite, one row per airframe: a livery has its white airframe's outline.
+#define SKY_FLASHES (SKY_STEP_MS <= 100)  // frames come fast enough to show a flash
+struct Lights {
+  char type[5];
+  int16_t nearX, nearY, farX, farY, beaconX, beaconY;  // nearX < 0: no wings
+};
+static const Lights LIGHTS[] = {
+    {"A320", 17, 202, 301, 150, 160, 158}, {"A321", 17, 202, 301, 150, 160, 158}, {"A333", 15, 188, 278, 138, 150, 156},
+    {"A343", 15, 190, 276, 140, 150, 156},
+    {"A359", 15, 189, 281, 139, 150, 157}, {"A388", 5, 202, 261, 137, 160, 158},  {"B38M", 33, 198, 293, 147, 160, 159},
+    {"B39M", 22, 202, 301, 150, 160, 158}, {"B738", 33, 199, 293, 149, 165, 162}, {"B748", 3, 191, 260, 138, 150, 157},
+    {"B752", 33, 194, 293, 144, 155, 158}, {"B763", 28, 186, 291, 136, 155, 155}, {"B77W", 3, 203, 260, 131, 150, 154},
+    {"B789", 3, 178, 281, 131, 155, 154},  {"BCS3", 20, 198, 296, 147, 160, 159}, {"C172", 8, 167, 309, 121, 44, 86},
+    {"C17_", 26, 202, 300, 148, 158, 163},
+    {"CRJ9", 58, 204, 264, 166, 150, 170}, {"DH8D", 47, 212, 309, 164, 115, 175}, {"E175", 17, 202, 301, 150, 160, 158},
+    {"HELI", -1, 0, 0, 0, 12, 67},
+};
+
+// A light at (cx, cy) screen pixels: a solid core, then a glow fading out to radius r.
+// Added to what's there, for rows [ya, yb) and columns [0, xb).
+static void drawLight(uint16_t* fb, int16_t fbW, int xb, int ya, int yb, float cx, float cy, Rgb c, float core, float r,
+                      float k) {
+  if (k <= 0.02f) return;
+  const int y0 = (int)ceilf(cy - r), y1 = (int)floorf(cy + r), x0 = (int)ceilf(cx - r), x1 = (int)floorf(cx + r);
+  for (int y = y0 < ya ? ya : y0; y <= y1 && y < yb; y++)
+    for (int x = x0 < 0 ? 0 : x0; x <= x1 && x < xb; x++) {
+      const float d = hypotf(x - cx, y - cy);
+      if (d >= r) continue;
+      const float g = 1 - (d - core) / (r - core);
+      const float a = k * (d <= core ? 1 : 0.55f * g * g);
+      uint16_t& dst = fb[y * fbW + x];
+      int lr = (int)(c.r * a) >> 3, lg = (int)(c.g * a) >> 2, lb = (int)(c.b * a) >> 3;
+      if (tintG) lg = tintG[lg > 63 ? 63 : lg], lb = tintB[lb > 31 ? 31 : lb];
+      lr += dst >> 11, lg += (dst >> 5) & 63, lb += dst & 31;
+      dst = (uint16_t)((lr > 31 ? 31 : lr) << 11 | (lg > 63 ? 63 : lg) << 5 | (lb > 31 ? 31 : lb));
+    }
+}
+
+// The plane's lights, for a sprite whose top-left is at (left, top) and drawn `size`
+// screen pixels across. night: 0 (off) to 1.
+static void drawLights(const SpriteFile* s, uint16_t* fb, int16_t fbW, int xb, int ya, int yb, float left, float top,
+                       float size, float night, uint32_t ms) {
+  if (night <= 0) return;
+  const Lights* l = nullptr;
+  for (const Lights& e : LIGHTS)
+    if (!strncmp(s->name, e.type, 4)) l = &e;
+  if (!l) return;
+  const float u = size / 312, g = fminf(fmaxf(u, 0.7f), 3);  // glows grow with the plane, within reason
+  auto at = [&](int x, int y, Rgb c, float core, float r, float k) {
+    drawLight(fb, fbW, xb, ya, yb, left + x * u, top + y * u, c, core * g, r * g, k * night);
+  };
+#if SKY_FLASHES
+  // Each flash outlasts a frame, so none is missed. Airbus strobes flash twice, the rest once.
+  const uint32_t b = ms % 1300, f = ms % 1150;
+  const float beacon = b < 260 ? 1 - fabsf((float)b - 130) / 260 : 0;
+  const bool strobe = f < 90 || (s->name[0] == 'A' && f >= 210 && f < 300);
+#else
+  // Drawn once a second: flashes would come and go at random, so the beacon just stays on.
+  const float beacon = 0.7f;
+  const bool strobe = false;
+  (void)ms;
+#endif
+  at(l->beaconX, l->beaconY, {255, 40, 24}, 2.2f, 15, beacon);
+  if (l->nearX < 0) return;
+  at(l->nearX, l->nearY, {40, 255, 110}, 1.3f, 6, 0.8f);
+  at(l->farX, l->farY, {255, 50, 40}, 1.3f, 6, 0.8f);
+  if (strobe) {
+    at(l->nearX, l->nearY, {255, 255, 255}, 2.2f, 15, 1);
+    at(l->farX, l->farY, {255, 255, 255}, 2.0f, 13, 1);
   }
 }
 
@@ -551,11 +758,26 @@ static void drawSky(const Palette& p, double t) {
   }
   // High wisps drifting by.
   const uint16_t wc = to565(p.wisp);
-  const float wy[2] = {HY * 0.3f, HY * 0.7f}, wl[2] = {26.f * BH / 240, 18.f * BH / 240}, ws[2] = {1.0f, 1.6f};
+  const float wy[2] = {HY * 0.16f, HY * 0.7f}, wl[2] = {26.f * BH / 240, 18.f * BH / 240}, ws[2] = {1.0f, 1.6f};
   for (int k = 0; k < 2; k++) {
     const float span = BW + wl[k];
     const float x = fmodf((float)fmod(BW * (0.2 + 0.5 * k) - t * ws[k], span) + span, span) - wl[k];
     for (int j = 0; j < 2; j++) hspan((int)wy[k] + j, (int)(x + j * 6), (int)(x + wl[k] - j * 4), wc);
+  }
+}
+
+static void drawRainier(const Palette& p) {
+  if (!rainier) return;
+  // Hazier than the ridges in front of it.
+  const Rgb air = p.sky[3], snow = mixc(p.snow, air, 0.12f);
+  const uint16_t c[5] = {0, to565(mixc(p.far, air, 0.25f)), to565(mixc(p.farLit, air, 0.3f)),
+                         to565(mixc(snow, p.far, 0.5f)), to565(snow)};
+  const int x0 = (int)(0.36f * fminf(BW, 2 * CX)) - rainierW / 2, y0 = HY + 1 - rainierH;
+  for (int y = y0 < Y0 ? Y0 : y0; y <= HY && y < Y1; y++) {
+    const uint8_t* m = rainier + (y - y0) * rainierW;
+    uint16_t* row = blk + y * BW + x0;
+    for (int x = x0 < 0 ? -x0 : 0; x < rainierW && x0 + x < BW; x++)
+      if (m[x]) row[x] = c[m[x]];
   }
 }
 
@@ -683,13 +905,14 @@ void sceneSetGlass(int16_t x, int16_t y, int16_t w, int16_t h, int16_t r, uint16
   glX = x, glY = y, glW = w, glH = h, glR = r;
   glBg = ((bg >> 1) & 0x7BEF) + ((bg >> 2) & 0x39E7);
 }
-static const uint8_t *tintG, *tintB;
 void sceneSetTint(const uint8_t* g, const uint8_t* b) { tintG = g, tintB = b; }
 
 static float flyS;
 static const SpriteFile* flySprite;  // the last frame's plane and its light
 static Rgb flyTint{1, 1, 1};
 static int flyBob;
+static float flyNight;  // its lights: how dark it is, and the time
+static uint32_t flyMs;
 void sceneSetFly(float s) { flyS = s; }
 
 bool sceneDrawFlyer(uint16_t* fb, int16_t fbW, int16_t fbH) {
@@ -706,7 +929,7 @@ bool sceneDrawFlyer(uint16_t* fb, int16_t fbW, int16_t fbH) {
   uint16_t w, h;
   memcpy(&w, d + 4, 2);
   memcpy(&h, d + 6, 2);
-  const float px = 2 * k;  // screen pixels per sprite pixel
+  const float px = (SPRITE_FULLRES ? 1 : 2) * k;  // screen pixels per sprite pixel
   const float left = cx - w * px / 2, top = cy - h * px / 2;
   if (left > fbW || top > fbH || left + w * px < 0 || top + h * px < 0) return false;
   const int kr = (int)(flyTint.r * 256), kg = (int)(flyTint.g * 256), kb = (int)(flyTint.b * 256);
@@ -745,6 +968,7 @@ bool sceneDrawFlyer(uint16_t* fb, int16_t fbW, int16_t fbH) {
       }
     }
   }
+  drawLights(flySprite, fb, fbW, fbW, 0, fbH, left, top, w * px, flyNight, flyMs);
   return true;
 }
 
@@ -793,6 +1017,8 @@ static struct {
   int bob;
   uint16_t* fb;
   int16_t fbW, w;
+  float night;  // the plane's lights: 0 off, 1 full
+  uint32_t ms;
 } job;
 static int nextBand;  // shared between the cores: taken with an atomic add
 
@@ -805,10 +1031,27 @@ static void runBands(int w) {
     Y0 = y0, Y1 = y0 + BAND < BH ? y0 + BAND : BH;
     blk = bandBuf[worker] - Y0 * BW;
     drawSky(*job.p, job.t);
+    drawRainier(*job.p);
     drawMountains(*job.p, job.t);
     drawCloudBand(*job.p, job.cover);
+#if SPRITE_FULLRES
+    outBand(job.fb, job.fbW, job.w);
+    if (job.sprite && !flyS)
+      drawSpriteFull(job.sprite, job.fb, job.fbW, job.w, (int)lroundf(2 * CX), 2 * ((int)CY + job.bob), job.p->plane,
+                     2 * Y0, 2 * Y1);
+#else
     if (job.sprite && !flyS) drawSprite(job.sprite, (int)lroundf(CX), (int)CY + job.bob, job.p->plane);
     outBand(job.fb, job.fbW, job.w);
+#endif
+    if (job.sprite && !flyS && job.night > 0) {
+      uint16_t sw, sh;
+      memcpy(&sw, job.sprite->data + 4, 2);
+      memcpy(&sh, job.sprite->data + 6, 2);
+      const int px = SPRITE_FULLRES ? 1 : 2;  // screen pixels per sprite pixel
+      const float left = lroundf(2 * CX) - sw * px / 2, top = 2 * ((int)CY + job.bob) - sh * px / 2;
+      const int right = glW && glX < job.w ? glX : job.w;  // the glow stops at the card
+      drawLights(job.sprite, job.fb, job.fbW, right, 2 * Y0, 2 * Y1, left, top, sw * px, job.night, job.ms);
+    }
   }
 }
 
@@ -854,14 +1097,18 @@ void sceneDraw(uint16_t* fb, int16_t fbW, int16_t w, int16_t h, int16_t planeX, 
   static uint32_t lastMs;
   const float dt = lastMs ? (nowMs - lastMs) / 1000.0f : 0;
   lastMs = nowMs;
-  // No flight (speedKt 0): a slow drift.
-  t += (dt > 0 && dt < 1 ? dt : 0) * (speedKt > 0 ? fmax(0.15, speedKt / 400.0) : 0.04);
+  // No flight (speedKt 0): a slow drift. A bad speed (a corrupt record) must not
+  // throw t so far that float positions stop resolving and the deck freezes.
+  const float v = isfinite(speedKt) ? fminf(fmaxf(speedKt, 0), 700) : 0;
+  t += (dt > 0 && dt < 1 ? dt : 0) * (v > 0 ? fmax(0.15, v / 400.0) : 0.04);
+  if (!isfinite(t) || t > 1e6) t = 0;
   // Cover drifts between partly and fully covered over about 20 minutes.
   const float cover = 0.55f + 0.45f * (0.5f + 0.5f * sinf((float)fmod(secs / 1200.0, 1.0) * 6.2832f));
   buildClouds(cover, t);
   job = {&p, cover, t, typeCode ? pickSprite(typeCode, operatorIcao ? operatorIcao : "", family) : nullptr,
-         (int)lroundf(sinf((float)fmod(secs * 1.3, 6.2832))), fb, fbW, w};
-  flySprite = job.sprite, flyTint = p.plane, flyBob = job.bob;
+         (int)lroundf(sinf((float)fmod(secs * 1.3, 6.2832))), fb, fbW, w,
+         fminf(fmaxf((p.stars - 0.2f) / 0.4f, 0), 1), nowMs};  // lights come on as the sun sets
+  flySprite = job.sprite, flyTint = p.plane, flyBob = job.bob, flyNight = job.night, flyMs = nowMs;
   __atomic_store_n(&nextBand, 0, __ATOMIC_RELAXED);
 #ifdef ARDUINO_ARCH_ESP32
   if (helper) xSemaphoreGive(helperGo);

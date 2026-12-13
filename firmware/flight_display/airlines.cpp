@@ -57,6 +57,12 @@ static const Airline kAirlines[] = {
     {"EIN", "EI", 0x3FAE6A, "Aer Lingus"},  // Aer Lingus
     {"THY", "TK", 0xE81932, "Turkish Airlines"},  // Turkish
     {"SWR", "LX", 0xE8253A, "Swiss"},  // Swiss
+    {"EDW", "WK", 0xE8253A, "Edelweiss Air"},  // Edelweiss
+    {"FIN", "AY", 0x6D8BD9, "Finnair"},  // Finnair
+    {"IBE", "IB", 0xE8452A, "Iberia"},  // Iberia
+    {"TAP", "TP", 0x3FAE6A, "TAP Air Portugal"},  // TAP
+    {"AUA", "OS", 0xE8253A, "Austrian Airlines"},  // Austrian
+    {"LOT", "LO", 0x5C8BD6, "LOT Polish Airlines"},  // LOT
     // Middle East, Asia, Pacific
     {"UAE", "EK", 0xE0323C, "Emirates"},  // Emirates
     {"QTR", "QR", 0xB8477A, "Qatar Airways"},  // Qatar
@@ -78,6 +84,12 @@ static const Airline kAirlines[] = {
     {"CSN", "CZ", 0x4FA8E0, "China Southern Airlines"},  // China Southern
     {"QFA", "QF", 0xE8202A, "Qantas"},  // Qantas
     {"ANZ", "NZ", 0xC8C8C8, "Air New Zealand"},  // Air New Zealand
+    {"CXA", "MF", 0x4FA8E0, "Xiamen Airlines"},  // Xiamen
+    {"CSC", "3U", 0xE3263E, "Sichuan Airlines"},  // Sichuan
+    {"TZP", "ZG", 0x6FBFA0, "Zipair"},  // Zipair
+    {"APZ", "YP", 0xC4A27A, "Air Premia"},  // Air Premia
+    {"AIC", "AI", 0xE3263E, "Air India"},  // Air India
+    {"THT", "TN", 0x4FA8C8, "Air Tahiti Nui"},  // Air Tahiti Nui
     {"FJI", "FJ", 0x4FA8C8, "Fiji Airways"},  // Fiji
     // Cargo
     {"FDX", "FX", 0x9B6BDB, "FedEx Express"},  // FedEx
@@ -86,6 +98,11 @@ static const Airline kAirlines[] = {
     {"ABX", "GB", 0x6D9BD9, "ABX Air"},  // ABX
     {"CKS", "K4", 0x5C8BD6, "Kalitta Air"},  // Kalitta
     {"ATN", "8C", 0x7FA6D6, "Air Transport International"},  // Air Transport International
+    {"CLX", "CV", 0xE3263E, "Cargolux"},  // Cargolux
+    {"NCA", "KZ", 0x4C8BF5, "Nippon Cargo Airlines"},  // Nippon Cargo
+    {"PAC", "PO", 0x5C8BD6, "Polar Air Cargo"},  // Polar
+    {"BOX", "3S", 0xFFC000, "AeroLogic"},  // AeroLogic
+    {"CKK", "CK", 0xE3263E, "China Cargo Airlines"},  // China Cargo
     {"CJT", "W8", 0xE3263E, "Cargojet"},  // Cargojet
     // Business aviation
     {"EJA", "1I", 0xA0A6B0, "NetJets"},  // NetJets
@@ -97,6 +114,26 @@ const Airline* airlineFor(const char* cs) {
   for (const Airline& a : kAirlines)
     if (!strncmp(cs, a.icao, 3)) return &a;
   return nullptr;
+}
+
+static bool anyOf(const char* op, const char* const* list) {
+  for (; *list; list++)
+    if (!strcmp(op, *list)) return true;
+  return false;
+}
+
+bool airlineCharter(const char* op) {
+  static const char* const kCharter[] = {"EJA", "LXJ", "JSX", nullptr};
+  return anyOf(op, kCharter);
+}
+
+bool airlineForeign(const char* op) {
+  static const char* const kUS[] = {"ASA", "QXE", "DAL", "UAL", "AAL", "SWA", "JBU", "FFT", "NKS", "HAL", "AAY",
+                                    "SCX", "MXY", "JSX", "SKW", "RPA", "ENY", "ASH", "EDV", "CPZ", "GJS", "AWI",
+                                    "PDT", "JIA", "FDX", "UPS", "GTI", "ABX", "CKS", "ATN", "PAC", "EJA", "LXJ", nullptr};
+  char cs[8];
+  snprintf(cs, sizeof cs, "%s1", op);
+  return airlineFor(cs) && !anyOf(op, kUS);
 }
 
 void flightNumber(const char* cs, char* out, size_t n) {

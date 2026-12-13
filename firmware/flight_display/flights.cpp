@@ -374,6 +374,7 @@ struct TypeEntry {
   uint32_t at;
   char hex[7];
   char name[48];
+  char brand[4];  // from the registered owner, for SkyWest ("" if none recognised)
 };
 static TypeEntry types[TYPE_CACHE];
 static uint8_t typeNext;
@@ -411,8 +412,21 @@ static const TypeEntry* lookupType(const char* hex) {
   if (t.known) {
     snprintf(t.name, sizeof t.name, "%s %s", ac["manufacturer"] | "", ac["type"] | "");
     trimRight(t.name);
+    // "Alaska Airlines", "United Express", "Delta Connection", "American Eagle"
+    const char* owner = ac["registered_owner"] | "";
+    static const char* const kBrands[][2] = {{"Alaska", "ASA"}, {"Delta", "DAL"}, {"United", "UAL"}, {"American", "AAL"}};
+    for (auto& b : kBrands)
+      if (strstr(owner, b[0])) copyStr(t.brand, sizeof t.brand, b[1]);
   }
   return &t;
+}
+
+// Callsign prefixes that fly in several partners' colours.
+static bool multiBrand(const char* cs) { return !strncmp(cs, "SKW", 3); }
+
+void brandCallsign(const Flight& f, char* out) {
+  if (*f.brand && strlen(f.callsign) > 3) snprintf(out, 9, "%s%s", f.brand, f.callsign + 3);
+  else snprintf(out, 9, "%s", f.callsign);
 }
 
 // ---------------------------------------------------------------- enrichment
@@ -463,6 +477,16 @@ static bool enrich(Flight* list, uint8_t n, bool allowNetwork) {
           applyRoute(f, r2);
           changed = true;
         }
+      }
+    }
+
+    // SkyWest: whose colours? The airframe's registered owner says (cached with its type).
+    if (!*f.brand && multiBrand(f.callsign) && safeKey(f.hex)) {
+      const TypeEntry* t = cachedType(f.hex);
+      if (!t && budget > 0) budget--, t = lookupType(f.hex);
+      if (t && *t->brand) {
+        copyStr(f.brand, sizeof f.brand, t->brand);
+        changed = true;
       }
     }
 

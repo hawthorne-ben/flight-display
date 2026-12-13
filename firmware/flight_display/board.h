@@ -56,6 +56,7 @@
 #define PIN_RESET_BUTTON_MODE INPUT_PULLUP
 #define FS_PARTITION "ffat"   // app3M_fat9M_16MB's 9.9 MB data partition, formatted LittleFS
 #define LOGO_PX 72
+#define SPRITE_FULLRES 1      // plane sprites drawn 1:1 over the half-resolution sky
 #define GROUND_SLOTS 12           // decoded tiles, 128 KB each in PSRAM
 // Assets are read from flash once, into PSRAM, so drawing never waits on flash. On the
 // stock build any flash access tore the panel; the PlatformIO build fixes that at the
@@ -73,4 +74,8 @@
 
 #else
 #error "No BOARD_* selected in board.h"
+#endif
+
+#ifndef SPRITE_FULLRES
+#define SPRITE_FULLRES 0      // plane sprites drawn 2x2 with the sky
 #endif

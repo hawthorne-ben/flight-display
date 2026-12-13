@@ -1,5 +1,6 @@
 #include "portal.h"
 #include "ota.h"
+#include "logbook.h"
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
@@ -208,6 +209,12 @@ void portalBegin() {
     otaRequestCheck();
     JsonDocument doc;
     doc["ok"] = true;
+    sendJson(doc);
+  });
+  server.on("/api/history/clear", HTTP_POST, [] {  // the month log and swipe-back history
+    JsonDocument doc;
+    doc["ok"] = true;
+    doc["files"] = logbookClear();
     sendJson(doc);
   });
   server.onNotFound(handleNotFound);

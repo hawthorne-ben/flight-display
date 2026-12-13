@@ -61,7 +61,9 @@ void logbookObserve(const Flight* fs, int n, time_t now) {
     if (!fresh) continue;
     PassRec p{};
     p.at = (uint32_t)now;
-    if (airlineCallsign(f.callsign)) memcpy(p.op, f.callsign, 3);
+    char cs[9];
+    brandCallsign(f, cs);
+    if (airlineCallsign(cs)) memcpy(p.op, cs, 3);  // SkyWest counts under the brand it flies for
     memcpy(p.type, f.typeCode, strnlen(f.typeCode, 4));
     memcpy(p.cat, f.category, strnlen(f.category, 2));
     portENTER_CRITICAL(&qMux);
@@ -87,7 +89,7 @@ static void familyOf(const char* t, const char* cat, char* out, size_t n) {
       {"A22", "Airbus A220"}, {"A33", "Airbus A330"}, {"A35", "Airbus A350"}, {"A38", "Airbus A380"},
       {"E17", "Embraer 175"}, {"E75", "Embraer 175"}, {"E19", "Embraer 190"}, {"E29", "Embraer 190"},
       {"DH8", "Dash 8"},      {"CRJ", "Bombardier CRJ"}, {"AT4", "ATR"},     {"AT7", "ATR"},
-      {"C17", "Cessna"},      {"C18", "Cessna"},      {"C20", "Cessna"},      {"C21", "Cessna"},
+      {"C17", "Cessna"},      {"C130", "C-130 Hercules"}, {"C30J", "C-130 Hercules"}, {"C5M", "C-5 Galaxy"}, {"C18", "Cessna"},      {"C20", "Cessna"},      {"C21", "Cessna"},
       {"C15", "Cessna"},      {"P28", "Piper"},       {"PA", "Piper"},        {"SR2", "Cirrus"},
       {"DHC2", "Beaver"},     {"DHC3", "Otter"},      {"DHC6", "Twin Otter"}, {"C208", "Caravan"},
       {"PC12", "Pilatus PC-12"}, {"GLF", "Gulfstream"}, {"GL", "Bombardier Global"}, {"CL", "Challenger"},
@@ -96,6 +98,10 @@ static void familyOf(const char* t, const char* cat, char* out, size_t n) {
   };
   if (!strcmp(cat, "A7")) {  // rotorcraft
     strlcpy(out, "Helicopter", n);
+    return;
+  }
+  if (!strcmp(t, "C17")) {  // the airlifter, not a C172
+    strlcpy(out, "C-17", n);
     return;
   }
   if (!*t) {
@@ -178,11 +184,27 @@ void logbookBegin() {
     dayPath(path, sizeof path, 'f', now - day * 86400);
     File f = SD.open(path, FILE_READ);
     if (!f) continue;
+    // Written by a build with another record layout: skip it rather than misread it.
+    if (f.size() % sizeof(PastFlight)) {
+      f.close();
+      // Set it aside, so today's new records start a clean file.
+      char old[40];
+      snprintf(old, sizeof old, "%s.old", path);
+      SD.remove(old);
+      SD.rename(path, old);
+      Serial.printf("logbook: set aside %s (old record size)\n", path + 5);
+      continue;
+    }
     int n = f.size() / sizeof(PastFlight);
     // Newest of this day first, so a busy day doesn't cost reading all of it.
     for (int i = n - 1; i >= 0 && have < WANT; i--) {
       f.seek((size_t)i * sizeof(PastFlight));
-      if (f.read((uint8_t*)&got[have], sizeof(PastFlight)) == sizeof(PastFlight)) have++;
+      if (f.read((uint8_t*)&got[have], sizeof(PastFlight)) != sizeof(PastFlight)) continue;
+      const PastFlight& p = got[have];
+      const float kt = p.f.speedKt;
+      if (p.at > 1700000000 && p.at <= now + 86400 && isfinite(kt) && kt >= 0 && kt < 800 &&
+          memchr(p.f.callsign, 0, sizeof p.f.callsign))
+        have++;
     }
     f.close();
   }
@@ -242,8 +264,13 @@ bool logbookStats(time_t now, Stats out[STAT_RANGES]) {
     uint32_t n[STAT_RANGES];
   };
   constexpr int MAXA = 96, MAXT = 64;
-  static Tally air[MAXA], typ[MAXT];
+  // In PSRAM, and kept: internal memory is short while a fetch is under way.
+  static Tally* air = (Tally*)ps_malloc((MAXA + MAXT) * sizeof(Tally));
+  if (!air) return false;
+  Tally* typ = air + MAXA;
   int na = 0, nt = 0;
+  static_assert(TAIL_RANGES == STAT_RANGES, "day, week, month");
+  tailReset();
   auto bump = [](Tally* t, int& count, int cap, const char* key, const bool in[STAT_RANGES]) {
     int i = 0;
     while (i < count && strcmp(t[i].key, key)) i++;
@@ -279,15 +306,16 @@ bool logbookStats(time_t now, Stats out[STAT_RANGES]) {
         memcpy(cat, p.cat, 2);
         familyOf(type, cat, fam, sizeof fam);
         bump(typ, nt, MAXT, fam, in);
-        if (p.op[0]) {
-          char op[4] = {};
-          memcpy(op, p.op, 3);
-          bump(air, na, MAXA, op, in);
-        }
+        char op[4] = {};
+        memcpy(op, p.op, 3);
+        if (*op) bump(air, na, MAXA, op, in);
+        tailAdd(op, type, p.at, in);
       }
     }
     f.close();
   }
+  Tail* const tails[TAIL_RANGES] = {&out[0].tail, &out[1].tail, &out[2].tail};
+  tailFinish(tails);
   // Top rows per range.
   for (int r = 0; r < STAT_RANGES; r++) {
     Stats& s = out[r];
@@ -325,7 +353,37 @@ bool logbookStats(time_t now, Stats out[STAT_RANGES]) {
   return true;
 }
 
+int logbookClear() {
+  qTail = qHead;  // drop queued passes too
+  int n = 0;
+  if (sdOk()) {
+    // Collect names first: deleting while walking the directory skips entries.
+    static char names[80][40];
+    int k;
+    do {
+      k = 0;
+      File dir = SD.open("/log");
+      if (!dir) break;
+      while (File e = dir.openNextFile()) {
+        if (k < 80) snprintf(names[k++], sizeof names[0], "/log/%s", strrchr(e.name(), '/') ? strrchr(e.name(), '/') + 1 : e.name());
+        e.close();
+      }
+      dir.close();
+      for (int i = 0; i < k; i++) n += SD.remove(names[i]);
+    } while (k == 80);
+  }
+  historyClear();
+  Serial.printf("logbook: cleared %d files\n", n);
+  return n;
+}
+
 #else  // no SD card on this board
+
+int logbookClear() {
+  qTail = qHead;
+  historyClear();
+  return 0;
+}
 
 void logbookBegin() {}
 void logbookLoop(time_t) {

@@ -46,7 +46,16 @@ struct Flight {
 
   Lookup type;
   char typeName[48];  // "Embraer EMB-175 LR"
+
+  // Contract regionals that fly for several brands (SkyWest): the brand painted
+  // on this airframe, as a callsign prefix ("ASA"), from its registered owner.
+  // Empty when the callsign's own prefix is the brand.
+  char brand[4];
 };
+
+// The callsign to pick logo, colours and livery by: the brand's prefix with the
+// flight number for a contract regional, else the callsign. out: 9 bytes.
+void brandCallsign(const Flight& f, char* out);
 
 struct Snapshot {
   Flight flights[MAX_FLIGHTS];  // [0] is the one to show, the rest by relevance
