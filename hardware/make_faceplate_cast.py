@@ -19,7 +19,8 @@ Two printed parts:
   lid (PLA)        the whole back: the pocket plug, open in the middle
                    the window island keys into, four holes the inserts hang from on
                    M2 screws, a small raised mark that debosses into the back, pour
-                   holes (the funnels are separate push-in pieces) and vents. A skirt round its edge locates it on the mold.
+                   holes (the funnels are separate push-in pieces) and vents, along the
+                   edges and up through the plug from the brim round the screen. A skirt round its edge locates it on the mold.
 
 Pour through both funnels at once until mix shows in every vent, tap, leave it to set, unscrew
 the inserts' screws, lift the lid, peel the mold. Trim the sprue and vent nubs; they
@@ -75,13 +76,18 @@ USB_IN, USB_R = 57.3, 4.0       # full width out to the PCB's edge (61.5), where
 
 # ---- molds
 DRAFT = 2.0
+PLUG_DRAFT = 4.0                # the pocket: PLA grips the stone here, so it gets more
+PLUG_FLOOR, PLUG_WALL = 1.6, 1.4   # the plug is a thin tray, open to the outside, so it flexes off the stone
 FLOOR, WALL, ISLAND_WALL = 1.6, 2.4, 1.6   # TPU face mold
 KEY = 1.0                       # window island rises this far into the plug's socket
 LID_T, SKIRT, SKIRT_W, FIT = 2.0, 3.0, 1.2, 0.3   # thin, so the lid flexes and peels off
-NOTCH, NOTCH_LIP = 14.0, 1.0      # mid-side the skirt dips to this height, to get a blade under the lid
-MARK_W, MARK_D = (20.0, 1.2) if S >= 0.8 else (11.0, 0.6)
-POUR_D, VENT_D = (13.0 if S >= 0.8 else 6.0), (5.0 if S >= 0.8 else 2.5)
-FUNNEL_H, FUNNEL_R = (35.0, 17.0) if S >= 0.8 else (10.0, POUR_D / 2 + 5.1)   # tall: the head pushes the mix round
+NOTCH, NOTCH_LIP = 14.0, 1.0      # mid-way on the short sides the skirt dips to this height, to get a blade under the lid
+MARK_W, MARK_D = (24.0, 1.2) if S >= 0.8 else (11.0, 0.6)
+POUR_D, VENT_D = (13.0 if S >= 0.8 else 6.0), (8.0 if S >= 0.8 else 2.5)   # half circles on the edge at full size
+CORNER_VENT_R = 7.5
+BRIM_VENT_D = 3.0               # up through the plug from the brim: the narrow sides of the plug are 4.7 wide
+FUNNEL_H, FUNNEL_R = (25.0, 13.0) if S >= 0.8 else (10.0, POUR_D / 2 + 5.1)   # tall: the head pushes the mix round
+FUNNEL_WALL = 0.9                # two nozzle lines; thicker only at the foot, which sits on the lid
 SNAP, SNAP_FIT, GROOVE = 0.30, 0.15, 0.30      # three bumps on the funnel's spigot click into a groove round the pour hole;
                                  # the firmest of the three printed in snap_test(): clicks in and holds (0.25 went untested, 0.20 barely held)
 
@@ -129,7 +135,7 @@ def island(grow=0.0, top=None):
 def plug(shrink=0.0, z0=LIP, z1=THICK + LID_T):
     """The pocket: glass + clearance at the lip, widening by the draft toward the back."""
     w0, h0 = GLASS_W + 2 * CLEAR_X - 2 * shrink, GLASS_H + 2 * CLEAR_Y - 2 * shrink
-    g = (z1 - z0) * t
+    g = (z1 - z0) * tan(radians(PLUG_DRAFT))
     m = Manifold.batch_hull([slab(w0, h0, 1.0, z0, z0 + eps), slab(w0 + 2 * g, h0 + 2 * g, 1.0 + g, z1 - eps, z1)])
     return pos(*PCB_C, m)
 
@@ -137,8 +143,8 @@ def plug(shrink=0.0, z0=LIP, z1=THICK + LID_T):
 def mark():
     """Mount Rainier (glyphs.py), raised on the lid: debossed at the bottom centre of the plate's back."""
     def section(widen):
-        g = glyphs.affinity.scale(glyphs.rainier(widen), MARK_W / 19.96, MARK_W / 19.96, origin=(0, 0))
-        g = glyphs.affinity.rotate(glyphs.affinity.translate(g, 0, -3.0 * MARK_W / 19.96), 180, origin=(0, 0))
+        g = glyphs.affinity.scale(glyphs.rainier_line(widen), MARK_W / 20.5, MARK_W / 20.5, origin=(0, 0))
+        g = glyphs.affinity.rotate(glyphs.affinity.translate(g, 0, -3.0 * MARK_W / 20.5), 180, origin=(0, 0))
         rings = []                                   # turned half round: it reads upright from behind
         for poly in getattr(g, "geoms", [g]):
             for k, r in enumerate([poly.exterior, *poly.interiors]):
@@ -151,7 +157,7 @@ def mark():
     for k in range(n):
         z = MARK_D * k / n
         m = m + Manifold.extrude(section(0.15 * k / (n - 1)), MARK_D - z + 0.05).translate([0, 0, THICK - MARK_D + z])
-    return pos(0, -H / 2 + 0.062 * H, m)
+    return pos(0, -H / 2 + 0.068 * H, m)
 
 
 def usb_relief(gap=0.0):
@@ -174,15 +180,46 @@ def usb_relief(gap=0.0):
 
 def margin_spots():
     """Pour holes and vents, in the margin near the plate's edges."""
-    # Vents: as far into the cavity's corners as they go (1 mm off the mold's walls), where air collects last.
+    # Vents sit on the cavity's wall, where the mix pushes the air. Full size: see edge_vent().
     g = (THICK - EDGE_R) * t
-    vx, vy = W / 2 + g - VENT_D / 2 - 1.0, H / 2 + g - VENT_D / 2 - 1.0
-    vents = [(-vx, vy), (vx, vy), (vx, -vy), (-vx, -vy)]
+    vx, vy = W / 2 + g, H / 2 + g
     if S < 0.8:  # one pour hole mid-edge, and a vent opposite, where the two streams meet
-        return [(0, H / 2 - 0.07 * H)], vents + [(0.14 * W, -vy)]
+        c = VENT_D / 2 + 1.0
+        return [(0, H / 2 - 0.07 * H)], [(sx * (vx - c), sy * (vy - c)) for sx in (-1, 1) for sy in (-1, 1)] + [(0.14 * W, -vy + c)]
     # Full size: a pour hole in each short side's wide band, so no stream runs further than a quarter
-    # of the way round. They meet mid-way along the long sides: a vent there, and one each side of the mark.
-    return [(-67.0, 0), (67.0, 0)], vents + [(0, vy), (-16.0, -vy), (16.0, -vy)]
+    # of the way round. They meet somewhere near the middle of the long sides, depending on which funnel
+    # runs ahead, so two vents straddle it; on the mark's side one sits under the mountain.
+    return [(-67.0, 0), (67.0, 0)], ([(sx * vx, sy * vy) for sx in (-1, 1) for sy in (-1, 1)]
+                                    + [(-14, vy), (14, vy), (0, -vy)])
+
+
+def edge_vent(v):
+    """A disc centred on the cavity's edge, cut off by it: a half circle along a side, a quarter in a
+    corner. Narrower toward the outside, so the lid lifts off the stub."""
+    if S < 0.8:
+        return pos(*v, Manifold.cylinder(LID_T + 2, VENT_D / 2, VENT_D / 2, 16).translate([0, 0, THICK - 1]))
+    corner = abs(v[0]) > W / 2
+    r, g = (CORNER_VENT_R if corner else VENT_D / 2), (THICK - EDGE_R) * t
+    def sec(inset, z):
+        edge = slab(W + 2 * (g - inset), H + 2 * (g - inset), CORNER_R + g - inset, z, z + eps)
+        return edge ^ pos(*v, Manifold.cylinder(2, r - inset, r - inset, 96).translate([0, 0, z - 1]))
+    return Manifold.batch_hull([sec(0, THICK - eps), sec(0.25, THICK + LID_T)])
+
+
+def brim_vents():
+    """Vents from the brim round the screen up through the plug, whose flat underside is a roof air can't
+    leave. Front view. The stubs end up behind the glass: file them flush."""
+    if S < 0.8:
+        return []
+    x = (GLASS_W / 2 + CLEAR_X + WIN_W / 2 + FIT) / 2
+    top = (PCB_C[1] + GLASS_H / 2 + CLEAR_Y + WIN_CY + WIN_H / 2 + FIT) / 2
+    bot = (PCB_C[1] - GLASS_H / 2 - CLEAR_Y + WIN_CY - WIN_H / 2 - FIT) / 2
+    return [(k, y) for y in (top, bot) for k in (-x, -16, 0, 16, x)]
+
+
+def vent_bore(d, z0, z1, taper=0.3):
+    """Narrower toward the outside, so the lid lifts off the stub."""
+    return Manifold.cylinder(z1 - z0 + 2 * eps, d / 2, d / 2 - taper, 48).translate([0, 0, z0 - eps])
 
 
 def face_mold():
@@ -208,13 +245,22 @@ def lid():
     top = slab(mold_w + 2 * (FIT + SKIRT_W), mold_h + 2 * (FIT + SKIRT_W), R + FIT + SKIRT_W, THICK, THICK + LID_T)
     skirt = (slab(mold_w + 2 * (FIT + SKIRT_W), mold_h + 2 * (FIT + SKIRT_W), R + FIT + SKIRT_W, THICK - SKIRT, THICK)
              - slab(mold_w + 2 * FIT, mold_h + 2 * FIT, R + FIT, THICK - SKIRT - 1, THICK + 1))
-    for sx, sy in ((1, 0), (0, 1)):
-        skirt = skirt - Manifold.cube(((500, NOTCH, SKIRT) if sx else (NOTCH, 500, SKIRT)), True).translate(
-            [0, 0, THICK - NOTCH_LIP - SKIRT / 2])
+    # Short sides only: a gap in the long sides' skirt let the lid bow up in the middle.
+    skirt = skirt - Manifold.cube((500, NOTCH, SKIRT), True).translate([0, 0, THICK - NOTCH_LIP - SKIRT / 2])
     m = top + skirt + plug(z1=THICK + eps)
     # Open middle: the window island keys into it, and its seam can be sealed and watched from above.
     opening = island(grow=FIT, top=LIP + KEY + FIT).slice(LIP)
     m = m - Manifold.extrude(opening, THICK + LID_T + 2).translate([0, 0, LIP - 1])
+    if S >= 0.8:   # hollow the plug from outside; its floor prints as a ledge and needs support from the bed
+        m = m - plug(shrink=PLUG_WALL, z1=THICK + LID_T + 1).trim_by_plane([0, 0, 1], LIP + PLUG_FLOOR)
+        # Chimneys carry the brim's vents up to the lid's top: any lower and they would drain the mold.
+        room = plug(z1=THICK + LID_T) - Manifold.extrude(opening, THICK + LID_T + 2).translate([0, 0, LIP - 1])
+        for v in brim_vents():
+            r = BRIM_VENT_D / 2 + 1.2
+            post = Manifold.cylinder(THICK + LID_T - LIP, r, r, 48).translate([0, 0, LIP])
+            # A web to the plug's wall, full height: printed upside down, the post would start loose on the bed.
+            web = Manifold.cube([3.0, 6.0, THICK + LID_T - LIP]).translate([-1.5, 0 if cy(v[1]) > 0 else -6.0, LIP])
+            m = m + (pos(*v, post + web) ^ room)
     m = m + mark() + usb_relief(gap=0.2)
     for hx, hy in HOLES:
         m = m - pos(hx + PCB_C[0], hy + PCB_C[1], Manifold.cylinder(LID_T + 2, SCREW_D / 2, SCREW_D / 2, 24).translate([0, 0, THICK - 1]))
@@ -223,8 +269,10 @@ def lid():
     for q in pours:
         m = m - pos(*q, bore)
     for v in vents:
-        m = m - pos(*v, Manifold.cylinder(LID_T + 2, VENT_D / 2, VENT_D / 2, 16).translate([0, 0, THICK - 1]))
-    # Prints top face down, flat on the bed, no supports: everything else points up.
+        m = m - edge_vent(v)
+    for v in brim_vents():
+        m = m - pos(*v, vent_bore(BRIM_VENT_D, LIP, THICK + LID_T, taper=0.5))
+    # Prints top face down, flat on the bed; only the plug's floor needs support, inside the window.
     return m
 
 
@@ -249,8 +297,10 @@ def spigot(snap=SNAP):
 def funnel():
     """One per pour hole (two at full size). Separate, so the lid prints flat: it clicks into the pour hole. Prints rim down."""
     z, r = THICK + LID_T, POUR_D / 2
+    foot = r + 1.6 + (FUNNEL_R - r - 1.6) * 2.5 / FUNNEL_H - FUNNEL_WALL     # inside, 2.5 mm up
     f = (Manifold.cylinder(FUNNEL_H, r + 1.6, FUNNEL_R, 96).translate([0, 0, z]) + spigot()
-         - Manifold.cylinder(FUNNEL_H + 2 * eps, r - 1.2, FUNNEL_R - 1.6, 96).translate([0, 0, z - eps])
+         - Manifold.cylinder(2.5 + eps, r - 1.2, foot, 96).translate([0, 0, z - eps])
+         - Manifold.cylinder(FUNNEL_H - 2.5 + eps, foot, FUNNEL_R - FUNNEL_WALL, 96).translate([0, 0, z + 2.5 - eps])
          - Manifold.cylinder(LID_T + 1, r - 1.2, r - 1.2, 96).translate([0, 0, z - LID_T]))
     return pos(*margin_spots()[0][0], f)
 

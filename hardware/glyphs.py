@@ -96,6 +96,13 @@ def rainier(widen=0.0):
     return stroke(ridge, 0.48 + widen).union(stroke(snow, 0.42 + widen))
 
 
+def rainier_line(widen=0.0):
+    """The same skyline as one bold line, for casting: nothing enclosed under it to hold a bubble."""
+    ridge = [(-9.5, 0), (-7.3, 1.0), (-5.2, 2.75), (-4.1, 2.85), (-2.5, 4.6), (-1.3, 5.7), (-0.1, 6.05),
+             (1.0, 5.85), (2.0, 5.2), (3.5, 3.75), (5.3, 2.25), (7.3, 1.0), (9.5, 0)]
+    return stroke(ridge, 0.75 + widen)
+
+
 def jet():
     """A little airliner climbing away from its trail."""
     body = stroke([(-3.0, 0), (2.6, 0)], 0.5, 0.5).union(stroke([(2.6, 0), (3.4, 0)], 0.5, 0.36))
@@ -109,7 +116,7 @@ def jet():
     return plane.union(stroke(trail[:-3], 0.36, 0.42))
 
 
-GLYPHS = {"fern": fern, "fiddlehead": fiddlehead, "conifers": conifers, "rainier": rainier, "jet": jet}
+GLYPHS = {"fern": fern, "fiddlehead": fiddlehead, "conifers": conifers, "rainier": rainier, "rainier_line": rainier_line, "jet": jet}
 
 
 def get(name):
