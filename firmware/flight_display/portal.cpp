@@ -12,6 +12,7 @@
 #include "flights.h"
 #include "ground.h"
 #include "net.h"
+#include "portal_fonts.h"
 #include "portal_page.h"
 #include "settings.h"
 
@@ -41,6 +42,12 @@ static void sendError(const char* msg) {
 static void handlePage() {
   server.sendHeader("Cache-Control", "no-store");
   server.send_P(200, "text/html", PORTAL_PAGE);
+}
+
+template <size_t N>
+static void sendFont(const uint8_t (&font)[N]) {
+  server.sendHeader("Cache-Control", "max-age=31536000");
+  server.send_P(200, "font/woff2", (PGM_P)font, N);
 }
 
 static void handleState() {
@@ -200,6 +207,9 @@ static void handleNotFound() {
 
 void portalBegin() {
   server.on("/", HTTP_GET, handlePage);
+  server.on("/f/serif.woff2", HTTP_GET, [] { sendFont(FONT_SERIF); });
+  server.on("/f/sans.woff2", HTTP_GET, [] { sendFont(FONT_SANS); });
+  server.on("/f/medium.woff2", HTTP_GET, [] { sendFont(FONT_SANS_MEDIUM); });
   server.on("/api/state", HTTP_GET, handleState);
   server.on("/api/scan", HTTP_GET, handleScan);
   server.on("/api/wifi", HTTP_POST, handleWifi);

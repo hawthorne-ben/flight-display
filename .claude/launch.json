@@ -6,6 +6,12 @@
       "runtimeExecutable": "python3",
       "runtimeArgs": ["tools/preview/review.py"],
       "port": 8765
+    },
+    {
+      "name": "settings",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": ["tools/preview/portal.py"],
+      "port": 8766
     }
   ]
 }

@@ -68,7 +68,8 @@ Wi-Fi, location, radius and time zone live in NVS and are edited on the device's
   also printed on screen. While in setup mode, the display keeps retrying the old network
   and goes back online on its own if the router returns.
 - **Normal use:** `http://flightdisplay.local` (or the IP in the serial log) serves the same
-  page for changing Wi-Fi or location.
+  page for changing Wi-Fi, location and display settings. `tools/preview/portal.py` previews it
+  on a computer with a pretend display behind it.
 - **Factory reset:** hold the user button for 10 s (GPIO 38 on the Feather, BOOT on the ES3C43P).
 
 `secrets.h` is optional. If present, it seeds NVS on first boot (and again after a factory
