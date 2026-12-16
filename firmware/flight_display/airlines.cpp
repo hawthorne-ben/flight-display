@@ -107,6 +107,8 @@ static const Airline kAirlines[] = {
     // Business aviation
     {"EJA", "1I", 0xA0A6B0, "NetJets"},  // NetJets
     {"LXJ", "", 0xA0A6B0, "Flexjet"},    // Flexjet
+    // Flight schools
+    {"RFS", "", 0x7FA6D6, "Rainier Flight Service"},  // Boeing Field; Cessnas, many times a day
 };
 
 const Airline* airlineFor(const char* cs) {
@@ -123,14 +125,14 @@ static bool anyOf(const char* op, const char* const* list) {
 }
 
 bool airlineCharter(const char* op) {
-  static const char* const kCharter[] = {"EJA", "LXJ", "JSX", nullptr};
+  static const char* const kCharter[] = {"EJA", "LXJ", "JSX", "RFS", nullptr};
   return anyOf(op, kCharter);
 }
 
 bool airlineForeign(const char* op) {
   static const char* const kUS[] = {"ASA", "QXE", "DAL", "UAL", "AAL", "SWA", "JBU", "FFT", "NKS", "HAL", "AAY",
                                     "SCX", "MXY", "JSX", "SKW", "RPA", "ENY", "ASH", "EDV", "CPZ", "GJS", "AWI",
-                                    "PDT", "JIA", "FDX", "UPS", "GTI", "ABX", "CKS", "ATN", "PAC", "EJA", "LXJ", nullptr};
+                                    "PDT", "JIA", "FDX", "UPS", "GTI", "ABX", "CKS", "ATN", "PAC", "EJA", "LXJ", "RFS", nullptr};
   char cs[8];
   snprintf(cs, sizeof cs, "%s1", op);
   return airlineFor(cs) && !anyOf(op, kUS);

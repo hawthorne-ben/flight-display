@@ -15,7 +15,7 @@ struct TailRow {
 };
 struct Tail {
   static constexpr int ROWS = 14;
-  TailRow intl[ROWS];              // fewest passes first, then newest
+  TailRow intl[ROWS];              // most passes first, then newest
   TailRow rare[ROWS];              // newest first
   uint8_t nIntl, nRare;
   uint16_t intlAll, rareAll;       // how many there are in all

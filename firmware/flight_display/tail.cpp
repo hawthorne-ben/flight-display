@@ -64,7 +64,7 @@ const Airline* known(const char* op) {
 }
 
 bool newer(const TailRow& a, const TailRow& b) { return a.last > b.last; }
-bool rarer(const TailRow& a, const TailRow& b) { return a.count != b.count ? a.count < b.count : newer(a, b); }
+bool busier(const TailRow& a, const TailRow& b) { return a.count != b.count ? a.count > b.count : newer(a, b); }
 
 // Keeps the first ROWS rows in order, dropping the last when full.
 void insert(TailRow* rows, uint8_t& n, const TailRow& row, bool (*before)(const TailRow&, const TailRow&)) {
@@ -133,7 +133,7 @@ void tailFinish(Tail* const out[TAIL_RANGES]) {
         n += pairs[j].n[r];
         if (pairs[j].last > p.last || (pairs[j].last == p.last && j < i)) latest = false;
       }
-      if (latest) t.intlAll++, insert(t.intl, t.nIntl, makeRow(p, n > 65535 ? 65535 : n), rarer);
+      if (latest) t.intlAll++, insert(t.intl, t.nIntl, makeRow(p, n > 65535 ? 65535 : n), busier);
     }
   }
   free(pairs);

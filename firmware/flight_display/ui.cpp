@@ -1569,9 +1569,10 @@ void uiRender(const Snapshot* s, const UiStatus& st, bool full) {
 #if !CARD_UI
 bool uiGearHit(int16_t, int16_t) { return false; }
 bool uiListHit(int16_t, int16_t) { return false; }
-void uiRenderStats(const Stats&, uint8_t, uint8_t, float, bool, const UiStatus&) {}
+void uiRenderStats(const StatsPage&, const UiStatus&) {}
 int uiStatsViewHit(int16_t, int16_t) { return -1; }
-int uiStatsRangeHit(int16_t, int16_t) { return -1; }
+int uiStatsRangeHit(uint8_t, int16_t, int16_t) { return -1; }
+int uiStatsRowHit(int16_t, int16_t) { return -1; }
 void uiSlide(const Snapshot* s, const UiStatus& st, int8_t) { uiRender(s, st, true); }
 bool uiLiveButtonHit(int16_t, int16_t) { return false; }  // no touch on the column layout
 bool uiJustMissedHit(int16_t, int16_t) { return false; }
@@ -1727,19 +1728,40 @@ void uiRenderSettingsLink(const NetInfo& n, const UiStatus& st) {
 #if CARD_UI
 // ---------------------------------------------------------------- stats page
 
-static constexpr int16_t SEL_X = 478, SEL_Y = 28, SEL_W = 285, SEL_H = 48;
-static const char* const kRangeNames[STAT_RANGES] = {"Day", "Week", "Month"};
+// One grid for all four tabs: a bar of tabs, then five rows.
+static constexpr int16_t ST_L = 36, ST_R = SCREEN_W - 36;
+static constexpr int16_t TAB_Y = 22, TAB_H = 46, TAB_PAD = 20;
+static constexpr int16_t ROW_Y = 92, ROW_H = 74, ROW_LOGO = 50, ROW_N = 5;
+static constexpr int16_t RNG_W = 62, RNG_H = 32, RNG_Y = TAB_Y + (TAB_H - RNG_H) / 2, RNG_X = ST_R - 46 - STAT_RANGES * RNG_W;
+static constexpr int16_t CLOSE_X = ST_R - 9, CLOSE_Y = TAB_Y + TAB_H / 2;  // a cross; a tap anywhere unused closes too
+static const char* const kTabs[STAT_VIEWS] = {"Recent", "Common", "Intl", "Rare"};
+static const char* const kRanges[STAT_RANGES] = {"24H", "7D", "30D"};
 
-int uiStatsRangeHit(int16_t x, int16_t y) {
-  if (y < SEL_Y - 12 || y >= SEL_Y + SEL_H + 12 || x < SEL_X - 8 || x >= SEL_X + SEL_W + 8) return -1;
-  int r = (x - SEL_X) * STAT_RANGES / SEL_W;
-  return r < 0 ? 0 : r >= STAT_RANGES ? STAT_RANGES - 1 : r;
+static int16_t tabW(int v) { return textWidth(&SerifReg18, kTabs[v]) + 2 * TAB_PAD; }
+static int16_t tabX(int v) {
+  int16_t x = ST_L;
+  for (int i = 0; i < v; i++) x += tabW(i);
+  return x;
+}
+int uiStatsViewHit(int16_t x, int16_t y) {
+  if (y >= ROW_Y - 8) return -1;
+  for (int v = 0; v < STAT_VIEWS; v++)
+    if (x >= tabX(v) - (v ? 0 : ST_L) && x < tabX(v) + tabW(v)) return v;
+  return -1;
+}
+int uiStatsRangeHit(uint8_t view, int16_t x, int16_t y) {
+  if (!statViewRanged(view) || y >= ROW_Y - 8 || x < RNG_X - 12 || x >= RNG_X + STAT_RANGES * RNG_W + 6) return -1;
+  const int r = (x - RNG_X) / RNG_W;
+  return x < RNG_X ? 0 : r >= STAT_RANGES ? STAT_RANGES - 1 : r;
+}
+int uiStatsRowHit(int16_t, int16_t y) {
+  return y < ROW_Y || y >= ROW_Y + ROW_N * ROW_H ? -1 : (y - ROW_Y) / ROW_H;
 }
 
 // The airline's logo shrunk to `px`, else a brand-colour tile with its code.
-static void drawMiniLogo(int16_t x, int16_t y, int16_t px, const StatRow& row) {
+static void drawMiniLogo(int16_t x, int16_t y, int16_t px, const char* op, uint16_t color) {
   char cs[8];
-  snprintf(cs, sizeof cs, "%s1", row.op);
+  snprintf(cs, sizeof cs, "%s1", op);
   if (const uint16_t* src = logoFor(cs, BG_RGB)) {
     uint16_t* fb = c->getBuffer();
     for (int16_t dy = 0; dy < px; dy++)
@@ -1758,9 +1780,9 @@ static void drawMiniLogo(int16_t x, int16_t y, int16_t px, const StatRow& row) {
     return;
   }
   const Airline* a = airlineFor(cs);
-  c->fillRoundRect(x, y, px, px, px / 5, row.color ? row.color : DIVIDER);
-  const char* code = a && *a->iata ? a->iata : row.op;
-  drawCenteredIn(x, px, y + (px + Mono12.capHeight) / 2, &Mono12, row.color ? BG : TEXT, code);
+  c->fillRoundRect(x, y, px, px, px / 5, color ? color : DIVIDER);
+  const char* code = a && *a->iata ? a->iata : op;
+  drawCenteredIn(x, px, y + (px + Mono12.capHeight) / 2, &Mono12, color ? BG : TEXT, code);
 }
 
 // 1204 -> "1,204"
@@ -1772,33 +1794,6 @@ static void thousands(uint32_t v, char* out, size_t n) {
     out[o++] = raw[i];
   }
   out[o] = 0;
-}
-
-// One row: label above a bar sized against the column's top count.
-static void drawStatRow(int16_t x, int16_t y, int16_t maxBar, const StatRow& row, uint32_t top, uint16_t barColor) {
-  char label[28];
-  fitText(&SerifReg18, row.label, maxBar + 40, label, sizeof label);
-  drawText(x, y + 16, &SerifReg18, TEXT, label);
-  const int16_t w = (int16_t)(top ? (int32_t)maxBar * row.count / top : 0);
-  c->fillRoundRect(x, y + 26, w < 8 ? 8 : w, 10, 5, barColor);
-  char n[16];
-  thousands(row.count, n, sizeof n);
-  drawText(x + (w < 8 ? 8 : w) + 8, y + 36, &Mono12, MUTED, n);
-}
-
-// The three views, named where a title would be; the one showing is lit.
-static const char* const kViewNames[STAT_VIEWS] = {"Common", "International", "Rare"};
-static constexpr int16_t VIEW_X = 40, VIEW_Y = 62, VIEW_GAP = 22;
-
-int uiStatsViewHit(int16_t x, int16_t y) {
-  if (y < 14 || y >= VIEW_Y + 20) return -1;
-  int16_t at = VIEW_X;
-  for (int v = 0; v < STAT_VIEWS; v++) {
-    const int16_t w = textWidth(&SerifSemi22, kViewNames[v]);
-    if (x >= at - VIEW_GAP / 2 && x < at + w + VIEW_GAP / 2) return v;
-    at += w + VIEW_GAP;
-  }
-  return -1;
 }
 
 // "B77W" -> "777-300ER": the aircraft as people say it.
@@ -1815,6 +1810,8 @@ static const char* statType(const char* code) {
       {"F15", "F-15"},       {"F22", "F-22"},       {"V22", "V-22 Osprey"}, {"P3", "P-3 Orion"}, {"H60", "Black Hawk"},
       {"H47", "Chinook"},    {"B17", "B-17"},       {"B29", "B-29"},     {"B25", "B-25"},       {"P51", "P-51 Mustang"},
       {"GLID", "Glider"},    {"BALL", "Balloon"},   {"DHC6", "Twin Otter"},
+      {"C172", "Cessna 172"}, {"C152", "Cessna 152"}, {"C182", "Cessna 182"}, {"C208", "Cessna Caravan"}, {"P28A", "Piper Cherokee"},
+      {"SR20", "Cirrus SR20"}, {"SR22", "Cirrus SR22"}, {"DHC2", "Beaver"}, {"DHC3", "Otter"}, {"PC12", "Pilatus PC-12"},
   };
   for (auto& m : map)
     if (!strcmp(m[0], code)) return m[1];
@@ -1841,94 +1838,166 @@ static void dayName(uint32_t at, const struct tm& now, char* out, size_t n) {
   }
 }
 
-// One airline (or aircraft): who, then what and when.
-static void drawTailRow(int16_t x, int16_t y, const TailRow& row, bool counted, const UiStatus& st) {
-  constexpr int16_t logo = 38, w = 336 - logo - 14;
-  const char* type = statType(row.type);
-  if (*row.op) {
-    StatRow s{};
-    strlcpy(s.op, row.op, sizeof s.op);
-    s.color = row.color;
-    drawMiniLogo(x, y, logo, s);
-  } else {
-    c->fillRoundRect(x, y, logo, logo, logo / 5, DIVIDER);
-    drawCenteredIn(x, logo, y + (logo + Mono12.capHeight) / 2, &Mono12, TEXT, *row.name ? "MIL" : row.type);
+// The row every tab is made of: who, and what under it; on the right one value, and
+// what it means under that. A bar, where there is one, runs along the rule below.
+struct ListRow {
+  char op[4];       // for the logo; "" = a plain tile saying `tile`, or no tile if that's empty too
+  char tile[5];
+  uint16_t color;
+  char title[40], sub[72];
+  char value[16], note[28];
+  float bar;        // 0..1, < 0 for none
+};
+static void drawListRow(int16_t x, int16_t w, int i, const ListRow& r) {
+  const int16_t y = ROW_Y + i * ROW_H, right = x + w;
+  if (*r.op) drawMiniLogo(x, y + 10, ROW_LOGO, r.op, r.color);
+  else if (*r.tile) {
+    c->fillRoundRect(x, y + 10, ROW_LOGO, ROW_LOGO, ROW_LOGO / 5, DIVIDER);
+    drawCenteredIn(x, ROW_LOGO, y + 10 + (ROW_LOGO + Mono12.capHeight) / 2, &Mono12, MUTED, r.tile);
   }
-  x += logo + 14;
-  drawFitted(x, y + 16, &SerifReg18, TEXT, *row.name ? row.name : type, w - (counted ? 40 : 0));
-  char day[16], sub[64], many[16];
-  dayName(row.last, st.now, day, sizeof day);
-  if (counted) {
-    thousands(row.count, many, sizeof many);
-    drawRight(x + w, y + 36, &Mono12, MUTED, many);
-  }
-  if (*row.name) snprintf(sub, sizeof sub, "%s " AA_DOT " %s", type, day);
-  else strlcpy(sub, day, sizeof sub);
-  drawFitted(x, y + 36, &Mono12, MUTED, sub, w - (counted ? 40 : 0));
+  const int16_t tx = x + (*r.op || *r.tile ? ROW_LOGO + 16 : 0);
+  const int16_t y1 = y + (*r.sub || *r.note ? 30 : 42), y2 = y + 54;
+  drawRight(right, y1, &SerifReg18, TEXT, r.value);
+  drawRight(right, y2, &Mono12, MUTED, r.note);
+  drawFitted(tx, y1, &SerifReg18, TEXT, r.title, right - tx - textWidth(&SerifReg18, r.value) - 14);
+  drawFitted(tx, y2, &Mono12, MUTED, r.sub, right - tx - textWidth(&Mono12, r.note) - (*r.note ? 14 : 0));
+  if (i < ROW_N - 1 || r.bar >= 0) c->fillRect(x, y + ROW_H - 3, w, 1, DIVIDER);
+  if (r.bar >= 0) c->fillRect(x, y + ROW_H - 4, (int16_t)fmaxf(3, w * r.bar), 3, MUTED);
 }
 
-void uiRenderStats(const Stats& s, uint8_t view, uint8_t range, float sel, bool haveLog, const UiStatus& st) {
+// A pill of `n` choices' highlight, `at` choice (fractional while it slides).
+static uint16_t lit(float at, int i, uint16_t off, uint16_t on) {
+  return blend565(off, on, (uint8_t)(255 * fmaxf(0, 1 - fabsf(at - i))));
+}
+
+static void recentRow(const PastFlight& p, const UiStatus& st, ListRow& r) {
+  char cs[9];
+  brandCallsign(p.f, cs);
+  const Airline* a = airlineFor(cs);
+  const char* type = *p.f.typeCode ? statType(p.f.typeCode) : "";
+  if (type == p.f.typeCode && p.f.type == Lookup::Known && *p.f.typeName) type = p.f.typeName;  // no short name for it
+  const char* who = a ? a->name : p.f.airline;
+  if (a) {
+    strlcpy(r.op, a->icao, sizeof r.op);
+    r.color = rgb24(a->rgb);
+  } else strlcpy(r.tile, *p.f.typeCode ? p.f.typeCode : "?", sizeof r.tile);
+  strlcpy(r.title, *who ? who : *type ? type : "Unknown aircraft", sizeof r.title);
+  if (!*who) strlcpy(r.sub, *p.f.reg ? p.f.reg : p.f.callsign, sizeof r.sub);
+  else if (p.f.route == Lookup::Known && *p.f.originCity && *p.f.destCity) {
+    snprintf(r.sub, sizeof r.sub, "%s " AA_DOT " %s to %s", type, p.f.originCity, p.f.destCity);
+    if (textWidth(&Mono12, r.sub) > 480) snprintf(r.sub, sizeof r.sub, "%s " AA_DOT " %s to %s", type, p.f.origin, p.f.dest);
+  } else strlcpy(r.sub, type, sizeof r.sub);
+  struct tm t, now = st.now;
+  localtime_r(&p.at, &t);
+  const char* ampm = "";
+  char clock[8];
+  clockText(t, st.clock24, clock, sizeof clock, &ampm);
+  snprintf(r.value, sizeof r.value, "%s%s%s", clock, *ampm ? " " : "", ampm);
+  const long mins = lround(difftime(mktime(&now), p.at) / 60);
+  if (mins < 1) strlcpy(r.note, "just now", sizeof r.note);
+  else if (mins < 60) snprintf(r.note, sizeof r.note, "%ld min ago", mins);
+  else if (mins < 12 * 60) snprintf(r.note, sizeof r.note, "%ld hr ago", (mins + 30) / 60);
+  else dayName(p.at, st.now, r.note, sizeof r.note);
+}
+
+static void countRow(const StatRow& s, const Stats& all, uint32_t top, uint8_t range, ListRow& r) {
+  strlcpy(r.op, s.op, sizeof r.op);
+  r.color = s.color;
+  strlcpy(r.title, s.label, sizeof r.title);
+  withCommas(s.count, r.value, sizeof r.value);
+  r.bar = top ? (float)s.count / top : 0;
+  const long d = (long)s.count - (long)s.before;
+  if (!all.hasBefore) snprintf(r.sub, sizeof r.sub, "%ld%% of flights", lround(100.0 * s.count / (all.total ? all.total : 1)));
+  else if (!d) snprintf(r.sub, sizeof r.sub, "same as %s", range == STAT_DAY ? "yesterday" : "last week");
+  else snprintf(r.sub, sizeof r.sub, "%ld %s than %s", labs(d), d > 0 ? "more" : "fewer", range == STAT_DAY ? "yesterday" : "last week");
+}
+
+static void tailRow(const TailRow& t, bool intl, bool young, const UiStatus& st, ListRow& r) {
+  const char* type = statType(t.type);
+  strlcpy(r.op, t.op, sizeof r.op);
+  r.color = t.color;
+  if (!*t.op) strlcpy(r.tile, *t.name ? "MIL" : t.type, sizeof r.tile);
+  strlcpy(r.title, *t.name ? t.name : type, sizeof r.title);
+  char day[16];
+  dayName(t.last, st.now, day, sizeof day);
+  if (intl) {
+    withCommas(t.count, r.value, sizeof r.value);
+    strlcpy(r.note, t.count == 1 ? "flight" : "flights", sizeof r.note);
+    if (!strcmp(day, "Today") || !strcmp(day, "Yesterday")) day[0] += 'a' - 'A';
+    snprintf(r.sub, sizeof r.sub, "%s " AA_DOT " last seen %s", type, day);
+  } else {
+    if (*t.name) strlcpy(r.sub, type, sizeof r.sub);
+    strlcpy(r.value, day, sizeof r.value);
+    snprintf(r.note, sizeof r.note, "%s %s", t.count == 1 ? "once" : "twice", young ? "so far" : "in 30 days");
+  }
+}
+
+void uiRenderStats(const StatsPage& p, const UiStatus& st) {
   if (!c || !c->getBuffer()) return;
   beginFrame(st, 0, 0, SCREEN_W, SCREEN_H);
   c->fillScreen(BG);
-  constexpr int16_t L = 40, R = 424;  // the two columns: airlines, aircraft
-  constexpr uint16_t BAR = rgb(150, 162, 180);
+  const Stats& s = p.stats[statViewRanged(p.view) ? p.range : STAT_MONTH];
 
-  int16_t vx = VIEW_X;
+  // Tabs: the highlight slides, and stretches to the name it's going to.
+  const int t0 = (int)p.tabAt, t1 = t0 + 1 < STAT_VIEWS ? t0 + 1 : t0;
+  const float k = p.tabAt - t0;
+  const int16_t hx = lroundf(tabX(t0) + (tabX(t1) - tabX(t0)) * k), hw = lroundf(tabW(t0) + (tabW(t1) - tabW(t0)) * k);
+  c->fillRoundRect(hx, TAB_Y, hw, TAB_H, TAB_H / 2, TEXT);
   for (int v = 0; v < STAT_VIEWS; v++)
-    vx = drawText(vx, VIEW_Y, &SerifSemi22, v == view ? TEXT : blend565(BG, MUTED, 140), kViewNames[v]) + VIEW_GAP;
-  const Tail& tail = s.tail;
-  static const char* const spans[STAT_RANGES] = {"day", "week", "month"};
-  char sub[64];
-  if (!haveLog) snprintf(sub, sizeof sub, "Needs the SD card to keep a log");
-  else if (view == VIEW_INTL)
-    snprintf(sub, sizeof sub, "%u foreign airline%s in the last %s, rarest first", tail.intlAll, tail.intlAll == 1 ? "" : "s", spans[range]);
-  else if (view == VIEW_RARE)
-  {
-    struct tm now = st.now;
-    const bool young = s.firstAt && difftime(mktime(&now), s.firstAt) < 25 * 86400;  // too soon to say "a month"
-    snprintf(sub, sizeof sub, "%u seen no more than twice %s", tail.rareAll, young ? "so far" : "a month");
-  }
-  else {
-    char n[16];
-    thousands(s.total, n, sizeof n);
-    snprintf(sub, sizeof sub, "%s aircraft in the last %s", n, spans[range]);
-  }
-  drawText(L, 96, &SerifReg18, MUTED, sub);
+    drawCenteredIn(tabX(v), tabW(v), TAB_Y + (TAB_H + SerifReg18.capHeight) / 2, &SerifReg18, lit(p.tabAt, v, MUTED, BG), kTabs[v]);
 
-  // Range selector: a track with a sliding highlight.
-  const int16_t segW = SEL_W / STAT_RANGES;
-  c->fillRoundRect(SEL_X, SEL_Y, SEL_W, SEL_H, SEL_H / 2, DIVIDER);
-  c->fillRoundRect(SEL_X + 4 + (int16_t)lroundf(sel * segW), SEL_Y + 4, segW - 8, SEL_H - 8, (SEL_H - 8) / 2, TEXT);
-  for (int r = 0; r < STAT_RANGES; r++) {
-    const float near = fmaxf(0, 1 - fabsf(sel - r));  // label turns dark under the highlight
-    drawCenteredIn(SEL_X + r * segW, segW, SEL_Y + (SEL_H + SerifReg18.capHeight) / 2, &SerifReg18,
-                   blend565(MUTED, BG, (uint8_t)(near * 255)), kRangeNames[r]);
+  // The time switch, only where counts depend on it.
+  if (statViewRanged(p.view)) {
+    c->fillRoundRect(RNG_X + (int16_t)lroundf(p.rangeAt * RNG_W), RNG_Y, RNG_W, RNG_H, RNG_H / 2, DIVIDER);
+    for (int r = 0; r < STAT_RANGES; r++)
+      drawCenteredIn(RNG_X + r * RNG_W, RNG_W, RNG_Y + (RNG_H + Mono12.capHeight) / 2, &Mono12,
+                     lit(p.rangeAt, r, blend565(BG, MUTED, 170), TEXT), kRanges[r]);
   }
 
-  if (!s.total) {
-    drawCenteredIn(0, SCREEN_W, 290, &SerifReg22, MUTED,
-                   haveLog ? "Nothing logged yet" : "No log on this display");
-  } else if (view != VIEW_COMMON) {
-    const TailRow* rows = view == VIEW_INTL ? tail.intl : tail.rare;
-    const int n = view == VIEW_INTL ? tail.nIntl : tail.nRare, half = Tail::ROWS / 2;
-    for (int i = 0; i < n; i++) drawTailRow(i < half ? L : R, 128 + i % half * 47, rows[i], view == VIEW_INTL, st);
-    if (!n)
-      drawCenteredIn(0, SCREEN_W, 290, &SerifReg22, MUTED,
-                     view == VIEW_INTL ? "No foreign airlines yet" : "Nothing out of the ordinary");
-  } else {
-    constexpr int16_t y0 = 128, rowH = 47, logo = 38;  // logo spans the label and its bar
-    for (int i = 0; i < s.nAirlines; i++) {
-      const StatRow& row = s.airlines[i];
-      const int16_t y = y0 + i * rowH;
-      drawMiniLogo(L, y, logo, row);
-      drawStatRow(L + logo + 14, y, 240, row, s.airlines[0].count, BAR);
+  for (int8_t o = 0; o < 3; o++) {  // close
+    c->drawLine(CLOSE_X - 8 + o, CLOSE_Y - 8, CLOSE_X + 6 + o, CLOSE_Y + 8, MUTED);
+    c->drawLine(CLOSE_X - 8 + o, CLOSE_Y + 8, CLOSE_X + 6 + o, CLOSE_Y - 8, MUTED);
+  }
+
+  const char* none = nullptr;
+  if (p.view == VIEW_RECENT) {
+    for (int i = 0; i < STAT_RECENT && p.recent[i]; i++) {
+      ListRow r{};
+      r.bar = -1;
+      recentRow(*p.recent[i], st, r);
+      drawListRow(ST_L, ST_R - ST_L, i, r);
     }
-    if (!s.nAirlines) drawText(L, y0 + 24, &SerifReg18, MUTED, "No airline flights");
-    for (int i = 0; i < s.nTypes; i++)
-      drawStatRow(R, y0 + i * rowH, 290, s.types[i], s.types[0].count, BAR);
+    if (!p.recent[0]) none = "No flights yet";
+  } else if (!p.haveLog) {
+    none = "Needs an SD card";
+  } else if (p.view == VIEW_COMMON) {
+    constexpr int16_t gap = 44, w = (ST_R - ST_L - gap) / 2;  // airlines, then aircraft
+    for (int i = 0; i < s.nAirlines; i++) {
+      ListRow r{};
+      countRow(s.airlines[i], s, s.airlines[0].count, p.range, r);
+      drawListRow(ST_L, w, i, r);
+    }
+    for (int i = 0; i < s.nTypes; i++) {
+      ListRow r{};
+      countRow(s.types[i], s, s.types[0].count, p.range, r);
+      drawListRow(ST_L + w + gap, w, i, r);
+    }
+    if (!s.total) none = "No flights yet";
+  } else {
+    const bool intl = p.view == VIEW_INTL;
+    const TailRow* rows = intl ? s.tail.intl : s.tail.rare;
+    const int n = intl ? s.tail.nIntl : s.tail.nRare;
+    struct tm now = st.now;
+    const bool young = s.firstAt && difftime(mktime(&now), s.firstAt) < 29 * 86400;  // too soon to say "30 days"
+    for (int i = 0; i < n && i < ROW_N; i++) {
+      ListRow r{};
+      r.bar = intl ? (float)rows[i].count / rows[0].count : -1;
+      tailRow(rows[i], intl, young, st, r);
+      drawListRow(ST_L, ST_R - ST_L, i, r);
+    }
+    if (!n) none = intl ? "No international flights" : "Nothing rare yet";
   }
-  drawCenteredIn(0, SCREEN_W, 474, &Mono12, MUTED, "TAP ANYWHERE TO GO BACK");
+  if (none) drawCenteredIn(0, SCREEN_W, 270, &SerifReg22, MUTED, none);
   tintRect(0, 0, SCREEN_W, SCREEN_H);
   displayPush(c->getBuffer());
 }

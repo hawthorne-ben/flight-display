@@ -18,7 +18,7 @@ const Airline* airlineFor(const char* callsign);
 
 // For a bare prefix ("DLH"): a known airline based outside the US.
 bool airlineForeign(const char* op);
-// ...a business-jet or charter fleet rather than an airline.
+// ...a business-jet or charter fleet, or a flight school, rather than an airline.
 bool airlineCharter(const char* op);
 
 // "ASA1234" -> "AS 1234" when known, else the callsign as-is.

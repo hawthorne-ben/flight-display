@@ -8,6 +8,7 @@
 #include "settings.h"
 #include "scene.h"
 #include "ui.h"
+#include "airlines.h"
 #include "planes.h"
 #include <math.h>
 #include <stdio.h>
@@ -348,32 +349,77 @@ int main(int argc, char** argv) {
   }
 #if CARD_UI
   {
-    Stats ss{};
-    struct A { const char* op; const char* name; uint32_t rgb, n; } air[] = {
-        {"ASA", "Alaska Airlines", 0x2E7FD9, 412}, {"DAL", "Delta Air Lines", 0xE3263E, 176},
-        {"SWA", "Southwest Airlines", 0xF9B612, 88}, {"UAL", "United Airlines", 0x4C8BF5, 74},
-        {"SKW", "SkyWest Airlines", 0x7FA6D6, 61}, {"AAL", "American Airlines", 0x2F8FE0, 45},
-        {"ACA", "Air Canada", 0xF0283C, 22}};
-    for (auto& x : air) {
-      StatRow& r = ss.airlines[ss.nAirlines++];
-      strcpy(r.op, x.op), strcpy(r.label, x.name), r.count = x.n;
-      r.color = ((x.rgb >> 16 & 0xF8) << 8) | ((x.rgb >> 8 & 0xFC) << 3) | ((x.rgb & 0xFF) >> 3);
+    static Stats all[STAT_RANGES];
+    struct tm tn = st.now;
+    const uint32_t now = (uint32_t)mktime(&tn), DAY = 86400;
+    auto c565 = [](const char* op) {
+      char cs[8];
+      snprintf(cs, sizeof cs, "%s1", op);
+      const Airline* a = airlineFor(cs);
+      return (uint16_t)(a ? (a->rgb >> 8 & 0xF800) | (a->rgb >> 5 & 0x07E0) | (a->rgb >> 3 & 0x1F) : 0);
+    };
+    struct A { const char* op; const char* name; uint32_t n, was; } air[] = {
+        {"ASA", "Alaska Airlines", 412, 388}, {"DAL", "Delta Air Lines", 176, 181}, {"SWA", "Southwest Airlines", 88, 88},
+        {"UAL", "United Airlines", 74, 61}, {"AAL", "American Airlines", 45, 49}};
+    struct T { const char* name; uint32_t n, was; } typ[] = {
+        {"Boeing 737", 521, 498}, {"Embraer 175", 230, 244}, {"Airbus A320", 142, 139}, {"Cessna", 97, 64}, {"Dash 8", 64, 70}};
+    struct L { const char *op, *name, *type; uint16_t n; float ago; };
+    static const L intl[] = {{"ACA", "Air Canada", "BCS3", 22, 0.1f}, {"KAL", "Korean Air", "B789", 9, 0.3f},
+                             {"EVA", "EVA Air", "B77W", 7, 1.1f}, {"DLH", "Lufthansa", "B748", 4, 2.2f},
+                             {"BAW", "British Airways", "A388", 1, 5.2f}};
+    static const L rare[] = {{"", "Military", "C17", 1, 0.2f}, {"DLH", "Lufthansa", "A343", 2, 1.0f},
+                             {"", "", "BLCF", 1, 3.1f}, {"ASA", "Alaska Airlines", "B789", 2, 6.0f},
+                             {"GTI", "Atlas Air", "B744", 1, 16.0f}};
+    for (int r = 0; r < STAT_RANGES; r++) {
+      Stats& ss = all[r];
+      for (auto& x : air) {
+        StatRow& w = ss.airlines[ss.nAirlines++];
+        strcpy(w.op, x.op), strcpy(w.label, x.name), w.count = x.n, w.before = x.was, w.color = c565(x.op);
+      }
+      for (auto& x : typ) {
+        StatRow& w = ss.types[ss.nTypes++];
+        strcpy(w.label, x.name), w.count = x.n, w.before = x.was;
+      }
+      auto fill = [&](const L* in, TailRow* out, uint8_t& n) {
+        for (int i = 0; i < 5; i++) {
+          TailRow& w = out[n++];
+          strcpy(w.op, in[i].op), strcpy(w.name, in[i].name), strcpy(w.type, in[i].type);
+          w.color = c565(in[i].op), w.count = in[i].n, w.last = now - (uint32_t)(in[i].ago * DAY);
+        }
+      };
+      fill(intl, ss.tail.intl, ss.tail.nIntl);
+      fill(rare, ss.tail.rare, ss.tail.nRare);
+      ss.total = 1204, ss.firstAt = now - 30 * DAY, ss.hasBefore = r < STAT_MONTH;
     }
-    struct T { const char* name; uint32_t n; } typ[] = {{"Boeing 737", 521}, {"Embraer 175", 230}, {"Airbus A320", 142},
-                                                         {"Dash 8", 64}, {"Cessna", 41}, {"Boeing 787", 23},
-                                                         {"Helicopter", 19}};
-    for (auto& x : typ) {
-      StatRow& r = ss.types[ss.nTypes++];
-      strcpy(r.label, x.name), r.count = x.n;
+    static PastFlight past[5];
+    const Spec seen[5] = {
+        {"ASA331", "N915AK", "B39M", "Boeing 737 MAX 9", 4200, -900, 182, 1.8f, 305, 162, "Alaska Airlines", "LAX", "Los Angeles", "SEA", "Seattle"},
+        {"DAL197", "N510DN", "A359", "Airbus A350-941", 5600, -1100, 205, 3.1f, 20, 160, "Delta Air Lines", "ICN", "Seoul", "SEA", "Seattle"},
+        {"N8412K", "N8412K", "C172", "Cessna 172", 1500, 0, 95, 1.0f, 20, 160, "", nullptr, nullptr, nullptr, nullptr},
+        {"RFS714", "N501RF", "C172", "Cessna 172", 1500, 0, 95, 1.0f, 20, 160, "Rainier Flight Service", nullptr, nullptr, nullptr, nullptr},
+        {"DLH490", "D-ABYA", "B748", "Boeing 747-830", 8000, -900, 250, 2.0f, 20, 160, "Lufthansa", "FRA", "Frankfurt am Main", "SEA", "Seattle"}};
+    const uint32_t ago[5] = {0, 4 * 60, 31 * 60, 3 * 3600, 20 * 3600};
+    StatsPage pg{};
+    pg.stats = all, pg.range = STAT_WEEK, pg.rangeAt = STAT_WEEK, pg.haveLog = true;
+    for (int i = 0; i < 5; i++) {
+      past[i].f = make(seen[i]), past[i].at = now - ago[i], pg.recent[i] = &past[i];
     }
-    ss.total = 1204;
-    outName = "26b_stats_week.ppm";
-    uiRenderStats(ss, VIEW_COMMON, STAT_WEEK, STAT_WEEK, true, st);
-    outName = "26c_stats_sliding.ppm";
-    uiRenderStats(ss, VIEW_COMMON, STAT_MONTH, 1.55f, true, st);
-    Stats empty{};
-    outName = "26d_stats_empty.ppm";
-    uiRenderStats(empty, VIEW_COMMON, STAT_DAY, STAT_DAY, true, st);
+    auto shot = [&](const char* name, uint8_t view) {
+      pg.view = view, pg.tabAt = view, outName = name;
+      uiRenderStats(pg, st);
+    };
+    shot("26b_stats_recent.ppm", VIEW_RECENT);
+    shot("26c_stats_common.ppm", VIEW_COMMON);
+    shot("26d_stats_intl.ppm", VIEW_INTL);
+    shot("26e_stats_rare.ppm", VIEW_RARE);
+    pg.view = VIEW_INTL, pg.tabAt = 1.6f, pg.range = STAT_MONTH, pg.rangeAt = 1.5f, outName = "26f_stats_sliding.ppm";
+    uiRenderStats(pg, st);
+    for (Stats& x : all) x.firstAt = now - 4 * DAY, x.hasBefore = false, x.tail.nRare = 2;
+    pg.range = pg.rangeAt = STAT_WEEK;
+    shot("26g_stats_common_new_log.ppm", VIEW_COMMON);
+    shot("26h_stats_rare_new_log.ppm", VIEW_RARE);
+    for (Stats& x : all) x = Stats{};
+    shot("26i_stats_empty.ppm", VIEW_INTL);
   }
 #endif
   {

@@ -27,16 +27,20 @@ struct StatRow {
   char op[4];       // airline rows: ICAO callsign prefix, for the logo
   uint16_t color;   // airline rows: brand accent (RGB565), 0 = none known
   uint32_t count;
+  uint32_t before;  // the same length of time before that (Stats::hasBefore)
 };
 struct Stats {
-  static constexpr int ROWS = 7;
+  static constexpr int ROWS = 5;
   StatRow airlines[ROWS], types[ROWS];
   uint8_t nAirlines, nTypes;
   uint32_t total;      // passes in the window
   uint32_t firstAt;    // earliest pass on record (0 if none)
+  bool hasBefore;      // the log goes back far enough to compare with the time before
   Tail tail;           // International and Rare
 };
-enum StatView : uint8_t { VIEW_COMMON, VIEW_INTL, VIEW_RARE, STAT_VIEWS };
+// Recent and Rare read newest first; Common and Intl busiest first, over a range.
+enum StatView : uint8_t { VIEW_RECENT, VIEW_COMMON, VIEW_INTL, VIEW_RARE, STAT_VIEWS };
+static inline bool statViewRanged(uint8_t v) { return v == VIEW_COMMON || v == VIEW_INTL; }
 enum StatRange : uint8_t { STAT_DAY, STAT_WEEK, STAT_MONTH, STAT_RANGES };
 // Tallies the last day, week and month in one pass over the files.
 // Returns false without an SD card.

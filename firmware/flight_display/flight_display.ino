@@ -101,7 +101,14 @@ static constexpr uint32_t GEAR_IN_MS = 200, GEAR_SHOW_MS = 8000, GEAR_OUT_MS = 4
 
 static Stats* stats;  // one per range, in PSRAM; tallied when the stats page opens
 static bool statsLogged;
-static uint8_t statRange = STAT_WEEK, statView = VIEW_COMMON;
+static uint8_t statRange = STAT_WEEK, statView = VIEW_RECENT;
+
+static void drawStatsPage(float tabAt, float rangeAt, const UiStatus& st) {
+  StatsPage p{};
+  p.stats = stats, p.view = statView, p.range = statRange, p.tabAt = tabAt, p.rangeAt = rangeAt, p.haveLog = statsLogged;
+  for (int i = 0; i < STAT_RECENT; i++) p.recent[i] = historyAt(i);
+  uiRenderStats(p, st);
+}
 
 static void openStats(uint32_t now, const UiStatus& st) {
   if (!stats) stats = (Stats*)ps_calloc(STAT_RANGES, sizeof(Stats));
@@ -109,21 +116,21 @@ static void openStats(uint32_t now, const UiStatus& st) {
   statsLogged = logbookStats(time(nullptr), stats);
   overlay = Overlay::Stats;
   overlayUntilMs = now + SETTINGS_QR_MS;
-  uiRenderStats(stats[statRange], statView, statRange, statRange, statsLogged, st);
+  drawStatsPage(statView, statRange, st);
 }
 
-// Slide the selector's highlight to `to`, easing out, then settle on it.
-static void switchRange(uint8_t to, const UiStatus& st) {
-  const float from = statRange;
-  statRange = to;
+// Go to a tab and range: the new list at once, the highlight sliding to it.
+static void switchStats(uint8_t view, uint8_t range, const UiStatus& st) {
+  const float tab0 = statView, range0 = statRange;
+  statView = view, statRange = range;
   const uint32_t t0 = millis();
   for (;;) {
     float k = (millis() - t0) / 180.0f;
     if (k >= 1) break;
     k = 1 - (1 - k) * (1 - k);
-    uiRenderStats(stats[to], statView, to, from + (to - from) * k, statsLogged, st);
+    drawStatsPage(tab0 + (view - tab0) * k, range0 + (range - range0) * k, st);
   }
-  uiRenderStats(stats[to], statView, to, to, statsLogged, st);
+  drawStatsPage(view, range, st);
 }
 
 static uint8_t gearAlpha(uint32_t now) {
@@ -163,22 +170,25 @@ static bool handleTouch(uint32_t now, const UiStatus& st) {
       changed = true;
       continue;
     }
-    if (overlay == Overlay::Stats) {  // a swipe or a tap on its name picks a view, the selector a range; elsewhere, back
-      int v = e.gesture == Gesture::Tap         ? uiStatsViewHit(e.x, e.y)
+    if (overlay == Overlay::Stats) {  // tabs, the time switch, a recent flight to open; anywhere else, back
+      const bool tap = e.gesture == Gesture::Tap;
+      int v = tap                                ? uiStatsViewHit(e.x, e.y)
               : e.gesture == Gesture::SwipeLeft  ? (statView + 1 < STAT_VIEWS ? statView + 1 : statView)
               : e.gesture == Gesture::SwipeRight ? (statView ? statView - 1 : 0)
                                                  : -1;
-      if (v >= 0) {
-        overlayUntilMs = now + SETTINGS_QR_MS;
-        if (v != statView) statView = v, uiRenderStats(stats[statRange], statView, statRange, statRange, statsLogged, st);
+      const int r = tap ? uiStatsRangeHit(statView, e.x, e.y) : -1;
+      if (v >= 0 || r >= 0) {
+        const uint8_t view = v >= 0 ? v : statView, range = r >= 0 ? r : statRange;
+        if (view != statView || range != statRange) switchStats(view, range, st);
+        overlayUntilMs = millis() + SETTINGS_QR_MS;
         continue;
       }
-      if (e.gesture != Gesture::Tap) continue;
-      int r = uiStatsRangeHit(e.x, e.y);
-      if (r >= 0) {
-        overlayUntilMs = now + SETTINGS_QR_MS;
-        if (r != statRange) switchRange((uint8_t)r, st);
-        continue;
+      if (!tap) continue;
+      const int row = statView == VIEW_RECENT ? uiStatsRowHit(e.x, e.y) : -1;
+      if (row >= 0 && row < historyCount()) {  // that flight, as if swiped back to; the one overhead now is just live
+        const bool live = !row && haveSnap && snap.count && !strcmp(historyAt(0)->f.hex, snap.flights[0].hex);
+        pos = live ? -1 : row;
+        histTouchMs = now;
       }
       overlay = Overlay::None;
       lastTouchMs = 0;

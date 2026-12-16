@@ -48,14 +48,22 @@ bool uiPlaneTap(int16_t x, int16_t y, uint32_t nowMs);
 bool uiGearHit(int16_t x, int16_t y);
 // ...and on the stats list icon beside it.
 bool uiListHit(int16_t x, int16_t y);
-// Stats page: airlines and aircraft for one range. `sel` is where the range
-// selector's highlight sits (0 day .. 2 month; fractional while it slides).
-// `haveLog` false: no SD card to keep a log on.
-void uiRenderStats(const Stats& s, uint8_t view, uint8_t range, float sel, bool haveLog, const UiStatus& st);
-// The range under (x, y) on the stats page's selector, or -1.
-int uiStatsRangeHit(int16_t x, int16_t y);
-// The view (StatView) whose name is under (x, y), or -1.
+// The stats page: four tabs, all the same list. Recent: the last flights shown here.
+constexpr int STAT_RECENT = 5;
+struct StatsPage {
+  const Stats* stats;                     // STAT_RANGES of them
+  const PastFlight* recent[STAT_RECENT];  // newest first, null past the end
+  uint8_t view, range;
+  float tabAt, rangeAt;                   // where the two highlights sit; fractional while they slide
+  bool haveLog;                           // false: no SD card to keep a log on
+};
+void uiRenderStats(const StatsPage& p, const UiStatus& st);
+// The tab (StatView) under (x, y), or -1.
 int uiStatsViewHit(int16_t x, int16_t y);
+// The range under (x, y) on the time switch, or -1. Only where the view has one.
+int uiStatsRangeHit(uint8_t view, int16_t x, int16_t y);
+// The list row under (x, y), or -1.
+int uiStatsRowHit(int16_t x, int16_t y);
 // True if (x, y) is on the settings screen's "Change Wi-Fi" button.
 bool uiWifiButtonHit(int16_t x, int16_t y);
 // True if (x, y) is on the "back to live" button shown with a past flight.

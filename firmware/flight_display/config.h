@@ -2,7 +2,7 @@
 #pragma once
 
 #ifndef FW_VERSION  // release.sh and test builds can override it
-#define FW_VERSION "0.4.4"
+#define FW_VERSION "0.4.5"
 #endif
 
 // ---- OTA (ota.cpp, docs/ota_proposal.md)

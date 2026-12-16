@@ -261,7 +261,7 @@ bool logbookStats(time_t now, Stats out[STAT_RANGES]) {
   // Tallies: airline prefixes and type families, counts per range.
   struct Tally {
     char key[28];
-    uint32_t n[STAT_RANGES];
+    uint32_t n[STAT_RANGES], before[STAT_RANGES];
   };
   constexpr int MAXA = 96, MAXT = 64;
   // In PSRAM, and kept: internal memory is short while a fetch is under way.
@@ -271,7 +271,8 @@ bool logbookStats(time_t now, Stats out[STAT_RANGES]) {
   int na = 0, nt = 0;
   static_assert(TAIL_RANGES == STAT_RANGES, "day, week, month");
   tailReset();
-  auto bump = [](Tally* t, int& count, int cap, const char* key, const bool in[STAT_RANGES]) {
+  auto bump = [](Tally* t, int& count, int cap, const char* key, const bool in[STAT_RANGES],
+                 const bool was[STAT_RANGES]) {
     int i = 0;
     while (i < count && strcmp(t[i].key, key)) i++;
     if (i == count) {
@@ -280,7 +281,7 @@ bool logbookStats(time_t now, Stats out[STAT_RANGES]) {
       strlcpy(t[i].key, key, sizeof t[i].key);
       count++;
     }
-    for (int r = 0; r < STAT_RANGES; r++) t[i].n[r] += in[r];
+    for (int r = 0; r < STAT_RANGES; r++) t[i].n[r] += in[r], t[i].before[r] += was[r];
   };
   uint32_t firstAt = 0;
   static PassRec buf[64];
@@ -295,9 +296,9 @@ bool logbookStats(time_t now, Stats out[STAT_RANGES]) {
         const PassRec& p = buf[k];
         uint32_t age = (uint32_t)now - p.at;
         if (p.at > (uint32_t)now + 600) continue;
-        bool in[STAT_RANGES];
+        bool in[STAT_RANGES], was[STAT_RANGES];
         bool any = false;
-        for (int r = 0; r < STAT_RANGES; r++) any |= in[r] = age < spans[r];
+        for (int r = 0; r < STAT_RANGES; r++) any |= in[r] = age < spans[r], was[r] = !in[r] && age < 2 * spans[r];
         if (!any) continue;
         if (!firstAt || p.at < firstAt) firstAt = p.at;
         for (int r = 0; r < STAT_RANGES; r++) out[r].total += in[r];
@@ -305,10 +306,13 @@ bool logbookStats(time_t now, Stats out[STAT_RANGES]) {
         memcpy(type, p.type, 4);
         memcpy(cat, p.cat, 2);
         familyOf(type, cat, fam, sizeof fam);
-        bump(typ, nt, MAXT, fam, in);
+        bump(typ, nt, MAXT, fam, in, was);
         char op[4] = {};
         memcpy(op, p.op, 3);
-        if (*op) bump(air, na, MAXA, op, in);
+        // Airlines only: not flight schools, charters, or codes it can't put a name to.
+        char cs[8];
+        snprintf(cs, sizeof cs, "%s1", op);
+        if (*op && airlineFor(cs) && !airlineCharter(op)) bump(air, na, MAXA, op, in, was);
         tailAdd(op, type, p.at, in);
       }
     }
@@ -320,6 +324,8 @@ bool logbookStats(time_t now, Stats out[STAT_RANGES]) {
   for (int r = 0; r < STAT_RANGES; r++) {
     Stats& s = out[r];
     s.firstAt = firstAt;
+    // A month before this one isn't kept, so the longest range has nothing to compare with.
+    s.hasBefore = r < STAT_MONTH && firstAt && (uint32_t)now - firstAt > 2 * spans[r] - spans[r] / 8;
     auto top = [r](Tally* t, int count, StatRow* rows, uint8_t& nRows, bool airline) {
       bool used[MAXA] = {};
       nRows = 0;
@@ -331,7 +337,7 @@ bool logbookStats(time_t now, Stats out[STAT_RANGES]) {
         used[best] = true;
         StatRow& row = rows[nRows++];
         row = StatRow{};
-        row.count = t[best].n[r];
+        row.count = t[best].n[r], row.before = t[best].before[r];
         if (airline) {
           strlcpy(row.op, t[best].key, sizeof row.op);
           char cs[8];
