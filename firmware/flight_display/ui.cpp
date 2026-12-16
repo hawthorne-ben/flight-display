@@ -1119,7 +1119,7 @@ static void renderPanel(const Snapshot* s, const UiStatus& st) {
   sceneSetFly(CARD_UI ? flyOffset(st.nowMs) : 0);
   planeOnScreen = s && s->count;
   if (!s || s->count == 0) {
-    sceneDraw(c->getBuffer(), SCREEN_W, sceneW, SCREEN_H, planeX, sky.sunElevDeg, st.nowMs, 0, s ? nullptr : "B748",
+    sceneDraw(c->getBuffer(), SCREEN_W, sceneW, SCREEN_H, planeX, sky.sunElevDeg, st.cloudCover, st.nowMs, 0, s ? nullptr : "B748",
               "", PlaneFamily::Quad);
   } else {
     const Flight& f = s->flights[0];
@@ -1128,7 +1128,7 @@ static void renderPanel(const Snapshot* s, const UiStatus& st) {
     brandCallsign(f, cs);
     if (airlineCallsign(cs)) strlcpy(icao, cs, sizeof icao);
     PROF_BEGIN(PROF_AIRCRAFT);
-    sceneDraw(c->getBuffer(), SCREEN_W, sceneW, SCREEN_H, planeX, sky.sunElevDeg, st.nowMs, f.speedKt, f.typeCode,
+    sceneDraw(c->getBuffer(), SCREEN_W, sceneW, SCREEN_H, planeX, sky.sunElevDeg, st.cloudCover, st.nowMs, f.speedKt, f.typeCode,
               icao, planeType(f.typeCode, f.speedKt).family);
     PROF_END(PROF_AIRCRAFT);
   }

@@ -1,12 +1,12 @@
 // The sky panel, stylised: always above the clouds. A banded sky with the sun
-// or moon and stars, Mount Rainier behind two ranges of hills, and a cloud sea in true
-// perspective that streams back past the plane along its track. The camera is
+// or moon and stars, Mount Rainier and its foothills standing in a cloud sea that runs
+// out to the horizon in true perspective and streams back past the plane along its track. The camera is
 // the one the aircraft sprites were drawn from (12 degrees down, the plane
 // heading toward the viewer's lower right), so plane and scenery agree.
 //
-// Only two things vary: the time of day (palette, from the sun's elevation) and
-// how full the cloud sea is, which drifts slowly between partly and fully
-// covered. No weather and no ground. After dark the plane's lights come on: wingtips,
+// Two things vary: the time of day (palette, from the sun's elevation) and how full
+// the cloud sea is, from the real cloud cover. Through the gaps is a made-up Puget
+// Sound, not the ground actually below; there are always a few clouds. After dark the plane's lights come on: wingtips,
 // strobes and a red beacon.
 //
 // The aircraft is a pre-drawn sprite per type and livery (tools/sprites, on the
@@ -40,6 +40,6 @@ bool sceneDrawFlyer(uint16_t* fb, int16_t fbW, int16_t fbH);
 // the centre of view at column planeX. With a typeCode
 // (may be "") the plane is drawn too: the best sprite for the type and operator
 // (ICAO airline code, may be ""), falling back to the type's white airframe, then
-// to one for its family. speedKt sets how fast the clouds go by (0: a slow drift).
-void sceneDraw(uint16_t* fb, int16_t fbW, int16_t w, int16_t h, int16_t planeX, float sunElevDeg, uint32_t nowMs,
+// to one for its family. cloudCover is 0-100, or -1 if unknown. speedKt sets how fast the clouds go by (0: a slow drift).
+void sceneDraw(uint16_t* fb, int16_t fbW, int16_t w, int16_t h, int16_t planeX, float sunElevDeg, int cloudCover, uint32_t nowMs,
                float speedKt, const char* typeCode, const char* operatorIcao, PlaneFamily family);

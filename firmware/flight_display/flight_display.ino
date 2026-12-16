@@ -453,7 +453,11 @@ void loop() {
   }
 
   if ((int32_t)(now - nextStatusMs) >= 0) {
+#ifdef PROFILE
     nextStatusMs = now + 10000;
+#else
+    nextStatusMs = now + 30000;
+#endif
     Serial.printf("status: net %d rssi %d, heap %u (min %u, block %u), psram %u, stack free %u, flights %u, frame %u ms (max %u, %u of %u slow)\n",
                   (int)netInfo().mode, WiFi.RSSI(), (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap(),
                   (unsigned)ESP.getMaxAllocHeap(),
@@ -461,11 +465,11 @@ void loop() {
                   (unsigned)uxTaskGetStackHighWaterMark(nullptr), haveSnap ? snap.count : 0,
                   frames ? (unsigned)(frameMsTotal / frames) : 0, (unsigned)frameMsMax, (unsigned)framesSlow,
                   (unsigned)frames);
+    profPrint(frames);
+#ifdef PROFILE
     char ts[96];
     touchStats(ts, sizeof ts);
     if (*ts) Serial.printf("touch: %s\n", ts);
-    profPrint(frames);
-#ifdef PROFILE
     groundProfPrint();
 #endif
     frames = frameMsTotal = frameMsMax = framesSlow = 0;

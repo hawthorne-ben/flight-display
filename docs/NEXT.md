@@ -17,15 +17,8 @@ download watchdog bug; no board runs it, and "latest" is 0.4.1.
 
 ## Before shipping
 
-- `HISTORY_DEMO` in `firmware/flight_display/config.h` is 1 (a made-up Lufthansa
-  747 in history at boot, for testing touch). Set it to 0.
-- The serial status line is every 10 s and includes touch counters
-  (`flight_display.ino`, `touchStats`); back to 30 s once touch is settled.
-- Commit: firmware (scene, card UI, touch, history, slide, gear, fly-off, SD
-  sprites), `tools/sprites/` (scripts and `fleet.json` only: raw output, refs,
-  built sprites and contact sheets are gitignored), preview changes. Check
-  `git status` for anything that shouldn't go in. The `.gitignore` "Local secrets"
-  section wasn't added by Claude; leave it as it is.
+- Done in 0.4.4: no demo history, the serial status line is every 30 s, and touch
+  counters and frame timings only print in a `-DPROFILE` build (every 10 s).
 - Not needed to ship: board 2 becomes the dev/personal unit. Once board 1 ships,
   assemble it, then flash firmware (`pio run -e es3c43p -t upload`) and filesystem
   (`tools/fs/flash.sh s3 <port>`).
