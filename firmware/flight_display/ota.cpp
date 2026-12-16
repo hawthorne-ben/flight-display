@@ -83,6 +83,7 @@ const char* resetName(uint8_t r) {
 #include <esp_crt_bundle.h>
 #include <esp_http_client.h>
 #include <esp_ota_ops.h>
+#include <esp_task_wdt.h>
 #include <SHA2Builder.h>  // software SHA-256 (mbedtls hides its own behind PSA in this core)
 
 // With rollback enabled the Arduino core would confirm every image before setup();
@@ -389,6 +390,18 @@ static void confirm() {
   Serial.println("ota: image confirmed");
 }
 
+// GitHub takes several TLS handshakes in a row: seconds of CPU on core 0 that the scene helper fills the
+// gaps of, so the idle task can starve past the watchdog's 5 s and the board restarts mid-check. Let it,
+// for this long; loop() is still watched, and a check that never ends trips TASK_STALL_MS.
+static void watchdogRelaxed(bool relaxed) {
+  esp_task_wdt_config_t c = {};
+  c.timeout_ms = relaxed ? 30000 : CONFIG_ESP_TASK_WDT_TIMEOUT_S * 1000;
+  c.idle_core_mask = relaxed ? 0 : 1 << 0;  // as in sdkconfig: core 0's idle task only
+  c.trigger_panic = true;
+  esp_err_t e = esp_task_wdt_reconfigure(&c);
+  if (e != ESP_OK) Serial.printf("ota: watchdog: %s\n", esp_err_to_name(e));
+}
+
 void otaPoll() {
   if (bootSlot >= 0 && wallNow()) {  // date this boot's entries once the clock is set
     const uint32_t booted = (uint32_t)wallNow() - millis() / 1000;
@@ -403,7 +416,9 @@ void otaPoll() {
   checkAsked = false;
   if (!asked) nextCheckMs = nextNightly();
   if (WiFi.status() != WL_CONNECTED) return;
+  watchdogRelaxed(true);
   check();
+  watchdogRelaxed(false);
 }
 
 void otaRequestCheck() { checkAsked = true; }
