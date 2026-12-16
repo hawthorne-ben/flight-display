@@ -22,7 +22,8 @@ Two printed parts:
                    holes (the funnels are separate push-in pieces) and vents, along the
                    edges and up through the plug from the brim round the screen. A skirt round its edge locates it on the mold.
 
-Pour through both funnels at once until mix shows in every vent, tap, leave it to set, unscrew
+Pour through both funnels at once until mix shows in every vent, tap. While it is still crumbly,
+clear the brim vents down to the plug's floor, so they leave no stubs to grip the lid. Once set, unscrew
 the inserts' screws, lift the lid, peel the mold. Trim the sprue and vent nubs; they
 sit in the margin outside the board, so nothing has to be flush against the PCB.
 
@@ -52,7 +53,8 @@ LIP = 3.0                      # plate in front of the glass
 LAND = 0.5                     # square edge left at the window's back; a knife edge would chip
 CHAMFER = LIP - LAND           # the window slopes at 45 degrees nearly all the way to the screen
 GLASS_TO_PCB = 6.27            # glass front to PCB front: drawing; "just over 6" with calipers
-GAP = 3.0                      # plate's back to the PCB: spacers, so the glass clearance isn't cast in stone
+GAP = 2.0                      # plate's back to the PCB: spacers, so the glass clearance isn't cast in stone. Was 3; the first
+                               # full cast (6.7 thick) cracked across the bottom on demolding, so 1 mm of it went into the plate
 GLASS_GAP = 0.43               # glass front to the lip, with GAP-high spacers
 POCKET_D = round(GLASS_TO_PCB + GLASS_GAP - GAP, 2)
 THICK = LIP + POCKET_D
@@ -76,16 +78,19 @@ USB_IN, USB_R = 57.3, 4.0       # full width out to the PCB's edge (61.5), where
 
 # ---- molds
 DRAFT = 2.0
-PLUG_DRAFT = 4.0                # the pocket: PLA grips the stone here, so it gets more
+PLUG_DRAFT = 4.0                # the pocket: PLA grips the stone here, so it gets more. Short sides: the nuts leave no room for more
+PLUG_DRAFT_LONG = 10.0          # long sides: most of the grip, and nothing beside them
 PLUG_FLOOR, PLUG_WALL = 1.6, 1.4   # the plug is a thin tray, open to the outside, so it flexes off the stone
 FLOOR, WALL, ISLAND_WALL = 1.6, 2.4, 1.6   # TPU face mold
 KEY = 1.0                       # window island rises this far into the plug's socket
 LID_T, SKIRT, SKIRT_W, FIT = 2.0, 3.0, 1.2, 0.3   # thin, so the lid flexes and peels off
 NOTCH, NOTCH_LIP = 14.0, 1.0      # mid-way on the short sides the skirt dips to this height, to get a blade under the lid
-MARK_W, MARK_D = (24.0, 1.2) if S >= 0.8 else (11.0, 0.6)
+MARK_W, MARK_D = (24.0, 0.8) if S >= 0.8 else (11.0, 0.6)
 POUR_D, VENT_D = (13.0 if S >= 0.8 else 6.0), (8.0 if S >= 0.8 else 2.5)   # half circles on the edge at full size
 CORNER_VENT_R = 7.5
+EDGE_VENT_STEP = 25.0           # along the long sides, the same step on to the corners
 BRIM_VENT_D = 3.0               # up through the plug from the brim: the narrow sides of the plug are 4.7 wide
+BRIM_VENT_TAPER = 0.65          # off the radius, bottom to top: the ten stubs helped hold the lid on
 FUNNEL_H, FUNNEL_R = (25.0, 13.0) if S >= 0.8 else (10.0, POUR_D / 2 + 5.1)   # tall: the head pushes the mix round
 FUNNEL_WALL = 0.9                # two nozzle lines; thicker only at the foot, which sits on the lid
 SNAP, SNAP_FIT, GROOVE = 0.30, 0.15, 0.30      # three bumps on the funnel's spigot click into a groove round the pour hole;
@@ -135,8 +140,8 @@ def island(grow=0.0, top=None):
 def plug(shrink=0.0, z0=LIP, z1=THICK + LID_T):
     """The pocket: glass + clearance at the lip, widening by the draft toward the back."""
     w0, h0 = GLASS_W + 2 * CLEAR_X - 2 * shrink, GLASS_H + 2 * CLEAR_Y - 2 * shrink
-    g = (z1 - z0) * tan(radians(PLUG_DRAFT))
-    m = Manifold.batch_hull([slab(w0, h0, 1.0, z0, z0 + eps), slab(w0 + 2 * g, h0 + 2 * g, 1.0 + g, z1 - eps, z1)])
+    g, gy = ((z1 - z0) * tan(radians(d)) for d in (PLUG_DRAFT, PLUG_DRAFT_LONG))
+    m = Manifold.batch_hull([slab(w0, h0, 1.0, z0, z0 + eps), slab(w0 + 2 * g, h0 + 2 * gy, 1.0 + g, z1 - eps, z1)])
     return pos(*PCB_C, m)
 
 
@@ -187,10 +192,11 @@ def margin_spots():
         c = VENT_D / 2 + 1.0
         return [(0, H / 2 - 0.07 * H)], [(sx * (vx - c), sy * (vy - c)) for sx in (-1, 1) for sy in (-1, 1)] + [(0.14 * W, -vy + c)]
     # Full size: a pour hole in each short side's wide band, so no stream runs further than a quarter
-    # of the way round. They meet somewhere near the middle of the long sides, depending on which funnel
-    # runs ahead, so two vents straddle it; on the mark's side one sits under the mountain.
+    # of the way round. They meet somewhere along the long sides, depending on which funnel runs ahead, so
+    # vents run evenly from corner to corner. With one in the middle of the mark's side, that side caught
+    # two large bubbles.
     return [(-67.0, 0), (67.0, 0)], ([(sx * vx, sy * vy) for sx in (-1, 1) for sy in (-1, 1)]
-                                    + [(-14, vy), (14, vy), (0, -vy)])
+                                    + [(k * EDGE_VENT_STEP, sy * vy) for sy in (-1, 1) for k in (-2, -1, 0, 1, 2)])
 
 
 def edge_vent(v):
@@ -233,6 +239,14 @@ def face_mold():
     return m  # casting frame; exported floor-down on the bed
 
 
+def riser(old=6.7):
+    """Sits on the rim of a face mold made for an `old` mm plate and raises it to THICK, walls carrying on at
+    the same draft: the lip and window don't depend on THICK, so the mold itself is still good."""
+    g = old * t
+    ring = slab(W + 2 * WALL + 2 * g, H + 2 * WALL + 2 * g, CORNER_R + WALL, old, THICK) - cavity(THICK + 1)
+    return ring.translate([0, 0, -old])
+
+
 def pour_bore():
     r = POUR_D / 2
     return Manifold.cylinder(LID_T + 2, r, r, 96).translate([0, 0, THICK - 1]) + bead(r, GROOVE, 0.7)
@@ -271,7 +285,7 @@ def lid():
     for v in vents:
         m = m - edge_vent(v)
     for v in brim_vents():
-        m = m - pos(*v, vent_bore(BRIM_VENT_D, LIP, THICK + LID_T, taper=0.5))
+        m = m - pos(*v, vent_bore(BRIM_VENT_D, LIP, THICK + LID_T, taper=BRIM_VENT_TAPER))
     # Prints top face down, flat on the bed; only the plug's floor needs support, inside the window.
     return m
 
@@ -429,7 +443,18 @@ if __name__ == "__main__":
     parts["plate"].export(OUT / f"{NAME}_plate.stl")
     parts["funnel"].copy().apply_transform(trimesh.transformations.rotation_matrix(np.pi, [1, 0, 0])).export(OUT / f"{NAME}_funnel.stl")
     if S == 1:
-        mesh(spacers()).export(OUT / "faceplate_spacers.stl")
+        sp = mesh(spacers())
+        sp.export(OUT / "faceplate_spacers.stl")
+        mesh(riser()).export(OUT / "faceplate_cast_riser.stl")
+        # Everything in PLA on one plate: the lid, the spacers behind it, a funnel either side of them.
+        both = parts["lid"].copy().apply_transform(trimesh.transformations.rotation_matrix(np.pi, [1, 0, 0]))
+        both.apply_translation(-both.bounds[0])
+        sp = sp.copy().apply_translation([both.bounds[1][0] / 2 - sp.bounds[:, 0].mean(), both.bounds[1][1] + 5 - sp.bounds[0][1], 0])
+        fs = []
+        for x in (both.bounds[1][0] * 0.2, both.bounds[1][0] * 0.8):
+            f = parts["funnel"].copy().apply_transform(trimesh.transformations.rotation_matrix(np.pi, [1, 0, 0]))
+            fs.append(f.apply_translation([x - f.bounds[:, 0].mean(), both.bounds[1][1] + 5 - f.bounds[0][1], -f.bounds[0][2]]))
+        trimesh.util.concatenate([both, sp, *fs]).export(OUT / "faceplate_pla_plate.stl")
         mesh(snap_test()).export(OUT / "faceplate_funnel_snap_test.stl")
     solids = {"mold": m_mold, "lid": m_lid, "plate": m_plate, "inserts": m_ins, "funnel": funnel()}
     names = list(solids)
