@@ -9,7 +9,8 @@
 A closed loop lies on the desk, its front tucked under the faceplate. On each side a
 limb rises from the loop past the bottom screw, bows inboard (clear of the Wi-Fi
 antenna and the USB plug) and out again to the top screw; a rear leg leaves it at the
-waist and runs back down into the loop, with a thinner branch splitting off it.
+waist and runs back down into the loop, with a thinner branch splitting off it. One more
+line grows from the middle of the loop's front and forks across the board to both limbs.
 Limbs are splines with a varying radius, blended where they meet.
 
 Screws: M2x16 from behind, through the limb, the board's hole and a spacer into the
@@ -35,11 +36,11 @@ OUT = HERE / "model"
 NAME = "stand_flow"
 
 PCB_T, HOLE_X, HOLE_Y, BACK_MAX = 1.6, 58.0, 33.5, 3.4
-PLATE_T, PLATE_GAP, PLATE_BOTTOM = 6.7, 3.0, -49.47   # cast plate, held PLATE_GAP off the PCB; its bottom edge in board y
+PLATE_T, PLATE_GAP, PLATE_BOTTOM = 7.7, 2.0, -49.47   # cast plate, held PLATE_GAP off the PCB; its bottom edge in board y
 STAND_ANGLE = 25.0
 PLATE_CLEAR = 7.5                        # plate's lowest edge above the desk
 FRAME_Z = -6.4                           # limb centres behind the PCB's back face
-SEAT = 7.6                               # screw heads sit on a small flat here: M2x16 then crosses the gap and fills the 3 mm insert
+SEAT = 7.6                               # screw heads sit on a small flat here: M2x16 then goes 4.8 mm into the plate, past a nut, washer and nut (3.5 mm)
 SCREW_D, HEAD_D, POST_D = 2.4, 4.4, 5.0
 BLEND = 3.0                              # fillet size where limbs meet
 VOX = 0.4
@@ -53,23 +54,57 @@ def w(x, y, z):
     return np.array([x, y * S - z * C, y * C + z * S + Z0])
 
 
-def limbs():
-    """(points, radii, closed) for the right side; everything is mirrored to the left."""
+def limbs(sx):
+    """(points, radii) of one side's limbs; sx = 1 is the right side seen from the front. The two sides are
+    siblings, not mirror images: same screws, but the right one forks higher and stands wider at the back."""
     f = FRAME_Z
     bot, top = w(HOLE_X, -HOLE_Y, f), w(HOLE_X, HOLE_Y, f)
-    waist = w(40.5, 4, f - 0.5)
-    front = [((56.8, -17.5, 1.6), 1.6), (w(58.0, -42, f), 2.5), (bot, 2.7), (w(50.5, -15, f), 2.4), (waist, 2.6),
-             (w(45.2, 17, f), 2.4), (w(52.3, 26, f), 2.4), (top, 2.7)]
-    # Rear leg and branch start thin, buried in the limb they leave, so the joint doesn't bulge.
-    rear = [(w(44.5, 14.5, f), 0.6), (w(40.6, 5, f - 0.7), 1.5), ((36.2, 18.0, 35.5), 2.4), ((31.5, 27.5, 18.5), 2.4),
-            ((24.5, 35.8, 1.6), 2.5)]
-    branch = [((36.3, 17.7, 36.5), 0.5), ((36.8, 19.6, 29.5), 1.2), ((41.5, 18.5, 15.5), 1.6), ((48.3, 11.5, 1.6), 2.0)]
+    if sx > 0:
+        front = [((56.8, -17.5, 1.6), 1.6), (w(58.0, -42, f), 2.5), (bot, 2.7), (w(51.6, -14, f), 2.4),
+                 (w(41.8, 6.5, f - 0.5), 2.6), (w(45.6, 18.5, f), 2.4), (w(52.3, 26.5, f), 2.4), (top, 2.7)]
+        # Rear leg and branch start thin, buried in the limb they leave, so the joint doesn't bulge.
+        rear = [(w(45.4, 16.5, f), 0.6), (w(41.8, 7.5, f - 0.7), 1.5), ((38.3, 18.2, 37.5), 2.4), ((34.0, 26.5, 20.0), 2.4),
+                (foot(28.0), 2.5)]
+        branch = [((37.9, 19.2, 35.0), 0.5), ((38.6, 20.4, 28.0), 1.2), ((43.6, 17.6, 14.5), 1.6), (foot(49.6), 2.0)]
+    else:
+        front = [((56.8, -17.5, 1.6), 1.6), (w(58.0, -42, f), 2.5), (bot, 2.7), (w(49.6, -16.5, f), 2.4),
+                 (w(39.6, 1.5, f - 0.5), 2.6), (w(44.0, 15.5, f), 2.4), (w(52.0, 25.5, f), 2.4), (top, 2.7)]
+        rear = [(w(43.0, 12.5, f), 0.6), (w(39.7, 2.5, f - 0.7), 1.5), ((34.4, 18.0, 33.5), 2.4), ((28.6, 28.6, 16.5), 2.4),
+                (foot(21.0), 2.5)]
+        branch = [((34.0, 18.9, 32.0), 0.5), ((34.2, 21.4, 24.5), 1.2), ((38.6, 20.6, 12.5), 1.6), (foot(45.2), 2.0)]
     # No separate bosses: the front limb swells a little at each screw, and ends at the top one.
-    return [front, rear, branch]
+    return [[((sx * p[0], p[1], p[2]), r) for p, r in l] for l in (front, rear, branch)]
 
 
-LOOP = [((0, -24.0, 1.4), 2.3), ((32, -24.8, 1.4), 2.4), ((51, -23.5, 1.4), 2.6), ((58.0, -15, 1.4), 2.7),
-        ((55, 0, 1.4), 2.4), ((46, 17, 1.4), 2.3), ((30, 33, 1.4), 2.4), ((13, 39, 1.4), 2.3), ((0, 40, 1.4), 2.3)]
+def foot(x):
+    """Where a back leg meets the base loop, x out from the middle."""
+    c = sample(LOOP)
+    c = c[c[:, 1] > 0]
+    q = c[np.argmin(np.abs(c[:, 0] - x))]
+    return q[0], q[1], 1.6
+
+
+def middle():
+    """One stem from the middle of the base's front, flat against the board's back (it passes between the
+    microSD slot and the JST beside it), forking to the two side limbs, the right arm a little higher."""
+    f = FRAME_Z
+
+    def land(z, sx):                         # on the side limb's own centre line, thin, so it doesn't make a knuckle
+        c = sample(limbs(sx)[0])
+        p = c[np.argmin(np.abs(c[:, 2] - z))]
+        return tuple(p[:3]), 1.2
+
+    stem = [((-1.5, -24.0, 1.8), 1.6), (w(-2.0, -43, f + 2.0), 2.3), (w(-1.2, -30, f), 2.4), (w(5.0, -17, f), 2.3),
+            (w(17.5, -3, f), 2.2), (w(33.5, 11, f), 2.1), land(71, 1)]
+    branch = [(w(-1.6, -33, f), 0.6), (w(-3.4, -24.5, f), 1.5), (w(-11.5, -13, f), 2.0), (w(-25.0, -1.5, f), 2.0),
+              land(57, -1)]
+    return [stem, branch]
+
+
+CREST = 3.8     # the base's top is dead level, on a whole layer, so its layer lines run even; only its width varies
+LOOP = [((x, y, CREST - r), r) for x, y, r in
+        [(0, -24.0, 2.4), (32, -24.6, 2.4), (51, -23.5, 2.5), (58.0, -15, 2.6), (55, 0, 2.4), (46, 17, 2.4),
+         (30, 33, 2.4), (13, 39, 2.4), (0, 40, 2.4)]]
 
 
 def sample(pts, closed=False, step=0.3):
@@ -83,11 +118,8 @@ def sample(pts, closed=False, step=0.3):
 
 
 def curves():
-    mir = np.array([-1, 1, 1])
-    out = []
-    for l in limbs():
-        s = sample(l)
-        out += [s, s * np.r_[mir, 1]]
+    out = [sample(l) for sx in (1, -1) for l in limbs(sx)]
+    out += [sample(l) for l in middle()]
     loop = LOOP + [((-q[0], q[1], q[2]), r) for q, r in LOOP[-2:0:-1]]
     return out + [sample(loop, closed=True)]
 
