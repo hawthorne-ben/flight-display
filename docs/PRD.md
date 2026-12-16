@@ -145,6 +145,12 @@ shown recently. A plane that is alone in range stays until it leaves, so somethi
 always on screen while anything is nearby. Knobs: `DWELL_MIN_MS`, `DWELL_MAX_MS`,
 `COOLDOWN_MS` in `config.h`.
 
+**Overhead comes first.** A plane below 10,000 ft whose path crosses within half a mile of
+home takes the screen from 30 s before it arrives to 45 s after, ahead of any rarer one;
+only an emergency outranks it. A worth-a-look flight it interrupts comes back afterwards
+with its tag. The path is predicted from track and speed, because an arrival crosses that
+circle in about 20 s and polls are 15 s apart. Knobs: `OVERHEAD_*` in `config.h`.
+
 Original spec: score = closeness + low altitude + heading toward home + "worth a look" bonus. Hold
 each pick for a minimum dwell time so the display doesn't flicker between two planes at
 similar distances.

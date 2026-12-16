@@ -2,7 +2,7 @@
 #pragma once
 
 #ifndef FW_VERSION  // release.sh and test builds can override it
-#define FW_VERSION "0.4.1"
+#define FW_VERSION "0.4.2"
 #endif
 
 // ---- OTA (ota.cpp, docs/ota_proposal.md)
@@ -74,6 +74,13 @@
 #define DWELL_MIN_MS 60000
 #define DWELL_MAX_MS (5UL * 60 * 1000)
 #define COOLDOWN_MS (10UL * 60 * 1000)  // once rotated off, others go first for this long
+// Overhead (overhead.h): low planes whose path crosses this close to home are the ones you hear, so they
+// go first, ahead of anything rarer farther off. Only an emergency outranks them.
+#define OVERHEAD_NM 0.434f       // 0.5 statute miles, over the ground
+#define OVERHEAD_MAX_FT 10000    // higher than this you don't hear it over the arrivals
+#define OVERHEAD_LEAD_S 30.0f    // up this long before it arrives: two polls
+#define OVERHEAD_AFTER_S 45.0f   // and this long after, while you look up at the screen
+#define OVERHEAD_SWITCH_S 5.0f   // two at once: the nearer in time, by at least this much
 
 // Resilience
 #define FALLBACK_AFTER_FAILS 2           // primary (adsb.fi) failures in a row before also trying adsb.lol

@@ -1,4 +1,5 @@
 #include "flights.h"
+#include "overhead.h"
 #include "ota.h"
 #include "logbook.h"
 
@@ -511,6 +512,8 @@ static bool enrich(Flight* list, uint8_t n, bool allowNetwork) {
 
 // ---------------------------------------------------------------- relevance
 
+static volatile bool quiet;  // quiet hours: polls are further apart
+
 static bool isLight(const Flight& f) {
   if (!strcmp(f.category, "A1") || !strcmp(f.category, "A7")) return true;  // light, rotorcraft
   if (!*f.typeCode) return f.speedKt < 150;
@@ -600,6 +603,13 @@ static struct {
   Notable reason;  // sticky: a first sighting stays "first" for its whole visit
 } lead;
 
+// A worth-a-look flight that made way for one overhead: it keeps its reason (its
+// type or airline counts as seen by now) and comes back afterwards.
+static struct {
+  char hex[8];
+  Notable reason;
+} paused;
+
 static void setLead(const Flight* f) {
   if (*lead.hex && (!f || strcmp(lead.hex, f->hex))) coolDown(lead.hex);
   if (!f) {
@@ -628,6 +638,10 @@ static void pick(Snapshot& s) {
   float radius = fmaxf(1, cfg.radiusNm);
   int cur = -1, best = -1, anyBest = -1;  // best not recently shown; best of the rest regardless
   float scores[MAX_TRACKED];
+  float overS[MAX_TRACKED];  // seconds until it's overhead, NAN if it won't be
+  int over = -1;             // the one to show as overhead
+  bool emergency = false, pausedSeen = false;
+  const float leadS = quiet ? OVERHEAD_LEAD_S + (QUIET_FETCH_INTERVAL_MS - FETCH_INTERVAL_MS) / 1000.0f : OVERHEAD_LEAD_S;
   for (uint8_t i = 0; i < seenCount; i++) {
     Flight& f = seenNow[i];
     f.notable = classify(f);
@@ -637,8 +651,16 @@ static void pick(Snapshot& s) {
       if (f.notable < lead.reason && (cfg.notable || lead.reason == Notable::Emergency))
         f.notable = lead.reason;  // stays a "first" all visit
       lead.reason = f.notable;                                // and can escalate (squawk 7700)
+    } else if (*paused.hex && !strcmp(f.hex, paused.hex)) {
+      pausedSeen = true;
+      if (f.notable < paused.reason && cfg.notable) f.notable = paused.reason;
     }
+    if (f.notable == Notable::Emergency) emergency = true;
     scores[i] = score(f, radius);
+    overS[i] = f.altFt > OVERHEAD_MAX_FT
+                   ? NAN
+                   : overheadIn(f.distNm, f.bearingDeg, f.trackDeg, f.speedKt, (int32_t)(millis() - f.posMs) / 1000.0f);
+    if (overheadNow(overS[i], leadS) && (over < 0 || fabsf(overS[i]) < fabsf(overS[over]))) over = i;
     if (cur == i) continue;
     if (anyBest < 0 || scores[i] > scores[anyBest]) anyBest = i;
     if (f.notable == Notable::None && coolingDown(f.hex)) continue;  // worth-a-look ignores cooldown
@@ -658,12 +680,26 @@ static void pick(Snapshot& s) {
   } else if (best >= 0 && millis() - lead.since >= dwellMs(seenNow[cur])) {
     show = best;  // had its turn; with nothing else around it just stays
   }
+  // What you can hear comes first, whatever else is around.
+  if (over >= 0 && !emergency) {
+    show = cur >= 0 && overheadNow(overS[cur], leadS) && !overheadBeats(overS[over], overS[cur]) ? cur : over;
+    if (cur >= 0 && show != cur && seenNow[cur].notable != Notable::None && !overheadNow(overS[cur], leadS)) {
+      copyStr(paused.hex, sizeof paused.hex, seenNow[cur].hex);
+      paused.reason = seenNow[cur].notable;
+      pausedSeen = true;
+    }
+    if (show != cur) Serial.printf("pick: overhead in %.0f s\n", overS[show]);
+  }
+  if (!pausedSeen || (show >= 0 && !strcmp(seenNow[show].hex, paused.hex))) paused.hex[0] = 0;
   setLead(show >= 0 ? &seenNow[show] : nullptr);
 
   s.count = 0;
   if (show < 0) return;
   s.flights[s.count++] = seenNow[show];
   // The rest by score, for the "also" line and so the likely next pick is already looked up.
+  // Anything due overhead in the next few minutes goes ahead of them, soonest first.
+  for (uint8_t i = 0; i < seenCount; i++)
+    if (overS[i] > 0 && overS[i] < 180) scores[i] += 10000 - overS[i];
   bool used[MAX_TRACKED] = {};
   used[show] = true;
   while (s.count < MAX_FLIGHTS) {
@@ -707,7 +743,6 @@ uint32_t flightsHeartbeatMs() { return heartbeatMs; }
 // One poll: adsb.fi, falling back to adsb.lol after repeated failures. Returns
 // the delay before the next one: the normal interval, or longer while sources
 // are failing or rate limiting (doubling, or as long as Retry-After asks).
-static volatile bool quiet;
 void flightsSetQuiet(bool q) { quiet = q; }
 
 static uint32_t pollOnce() {

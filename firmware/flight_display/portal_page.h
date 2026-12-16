@@ -113,7 +113,7 @@ footer{text-align:center;font-size:12px;color:var(--muted);margin-top:24px}foote
 <div><label for="quietEnd">Until</label><select id="quietEnd"></select></div>
 </div>
 <label class="check"><input type="checkbox" id="notable">Highlight unusual aircraft</label>
-<p class="hint">Widebodies, first sightings, rare airlines, military. These stay on screen while they're nearby and light up the edge. Emergencies always show.</p>
+<p class="hint">Widebodies, first sightings, rare airlines, military. These light up the edge and stay on screen while they're nearby, unless a plane is right overhead. Emergencies always show.</p>
 <button id="savePrefs" type="button">Save display settings</button>
 <div class="msg" id="prefMsg"></div>
 </section>
