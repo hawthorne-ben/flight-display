@@ -126,7 +126,8 @@ footer{border-top:1px solid var(--rule);padding-top:20px;font-size:12px;line-hei
 <div id="passWrap"><label class="lab" for="pass">Password</label>
 <div class="field"><input id="pass" type="password" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false"><button id="show" type="button" aria-controls="pass" aria-label="Show password">Show</button></div></div>
 <p class="msg bad" id="joinMsg" role="alert"></p>
-<div class="acts" style="margin:20px 0 24px"><button class="box solid" id="join">Join</button></div>
+<p class="note" id="laterNote">Not here yet? Save it, and the display joins when it's in range.</p>
+<div class="acts" style="margin:20px 0 24px"><button class="box solid" id="join">Join</button><button class="box" id="later" type="button">Save for later</button><button class="box" id="forget" type="button">Forget</button></div>
 </form>
 </section>
 
@@ -215,6 +216,14 @@ footer{border-top:1px solid var(--rule);padding-top:20px;font-size:12px;line-hei
 <p class="msg" id="otaMsg" role="status"></p>
 <div class="acts" style="margin-top:16px"><button class="box" id="otaCheck" type="button">Check for updates</button></div>
 </div>
+<div class="group"><h2>Health reports</h2>
+<p class="note">Every hour, sends the version, time since it started, Wi-Fi signal, free memory and whether flights are loading. Never the location, the network's name or the flights.</p>
+<div id="healthOff"><label class="lab" for="healthUrl">Send to</label>
+<input id="healthUrl" type="url" inputmode="url" placeholder="https://" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
+<div class="acts"><button class="box" id="healthSave" type="button">Turn on</button></div></div>
+<div id="healthOn" hidden><p class="msg" id="healthMsg" role="status"></p>
+<div class="acts"><button class="box" id="healthStop" type="button">Turn off</button></div></div>
+<p class="msg bad" id="healthErr" role="alert"></p></div>
 <div class="group" id="histWrap"><h2>Restarts and updates</h2><dl class="facts" id="otaHist" style="margin-top:14px"></dl></div>
 </section>
 </main>
@@ -280,7 +289,7 @@ async function loadState(){
   try{s=await (await fetch('/api/state',{cache:'no-store'})).json();}
   catch(e){if(++misses>1)$('offline').hidden=false;return;}finally{loading=false;}
   misses=0;$('offline').hidden=true;
-  const first=!state,net=first||state.ssid!==s.ssid||state.mode!==s.mode;state=s;
+  const first=!state,net=first||state.ssid!==s.ssid||state.mode!==s.mode||String(state.nets)!==String(s.nets);state=s;
   if(/^Couldn't/.test(s.message))setMsg($('wifiMsg'),s.message,true);
   else if(s.joining||/^Joining/.test(s.message))setMsg($('wifiMsg'),s.message);
   else if(s.mode==='online')setMsg($('wifiMsg'),'');
@@ -303,6 +312,8 @@ async function loadState(){
   const o=s.ota||{};
   if(o.phase&&o.phase!=='idle')setMsg($('otaMsg'),o.phase==='downloading'?'Installing '+o.latest+', '+o.pct+'%':o.phase==='restarting'?'Installed '+o.latest+', restarting':'Checking...');
   else if(o.message)setMsg($('otaMsg'),o.message,!/^(Up to date|Updated)/.test(o.message));
+  const he=s.health||{};$('healthOff').hidden=!!he.on;$('healthOn').hidden=!he.on;
+  if(he.on)setMsg($('healthMsg'),!he.ok?'The last report to '+he.host+' didn\'t get through. It tries again in 5 minutes.':he.at?'Last sent to '+he.host+' '+new Date(he.at*1000).toLocaleString([],{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'Sending to '+he.host,!he.ok);
   const h=o.history||[];$('histWrap').hidden=!h.length;
   facts($('otaHist'),h.map(e=>[e.at?new Date(e.at*1000).toLocaleString([],{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'Time unknown',e.ver+' '+e.what+(e.why?', '+e.why:'')]));
   if(first&&s.mode==='setup'&&!location.hash)location.hash='wifi';  // first thing to do
@@ -310,21 +321,23 @@ async function loadState(){
 }
 
 // ---- Wi-Fi
-let nets=[],scanned=false,chosen=null,all=false;
+let nets=[],scanned=false,chosen=null,all=false,savedPick=false;
 function drawNets(){
   const box=$('nets'),form=$('joinForm'),cur=state&&state.ssid,up=state&&state.mode==='online',rows=[],had=document.activeElement;
   const seen=new Set();
-  if(cur){const n=nets.find(x=>x.ssid===cur);rows.push({ssid:cur,open:n&&n.open,end:up?'Connected':'Saved'});seen.add(cur);}
+  if(cur){const n=nets.find(x=>x.ssid===cur);rows.push({ssid:cur,open:n&&n.open,saved:true,end:up?'Connected':'Saved'});seen.add(cur);}
+  for(const name of state&&state.nets||[])if(!seen.has(name)){seen.add(name);rows.push({ssid:name,saved:true,end:'Saved'});}
   for(const n of nets)if(!seen.has(n.ssid)){seen.add(n.ssid);rows.push(n);}
   const cap=7,more=!all&&rows.length>cap+1&&!rows.slice(cap).some(r=>r.ssid===chosen);
   form.remove();box.textContent='';
   const row=(name,end,key,fn)=>{const b=document.createElement('button'),l=document.createElement('span'),r=document.createElement('span');
     b.type='button';b.className='item plain';l.textContent=name;r.className='end';r.textContent=end||'';b.append(l,r);b.onclick=fn;box.append(b);
     if(key!==undefined){b.setAttribute('aria-expanded',key===chosen);if(key===chosen){box.append(form);form.hidden=false;}}};
-  const pick=(key,open)=>()=>{chosen=chosen===key?null:key;setMsg($('joinMsg'),'',true);$('pass').value='';showPass(false);
-    $('otherWrap').hidden=key!=='';$('passWrap').hidden=!!open;drawNets();
+  const pick=(key,open,saved)=>()=>{chosen=chosen===key?null:key;setMsg($('joinMsg'),'',true);$('pass').value='';showPass(false);
+    $('otherWrap').hidden=key!=='';$('passWrap').hidden=!!open;$('later').hidden=$('laterNote').hidden=key!=='';
+    $('forget').hidden=!saved||(up&&key===cur);$('pass').placeholder=saved?'Saved':'';savedPick=!!saved;drawNets();
     if(chosen!==null)(key===''?$('other'):open?$('join'):$('pass')).focus();};
-  for(const r of more?rows.slice(0,cap):rows)row(r.ssid,r.end||(r.open?'Open':''),r.ssid,pick(r.ssid,r.open));
+  for(const r of more?rows.slice(0,cap):rows)row(r.ssid,r.end||(r.open?'Open':''),r.ssid,pick(r.ssid,r.open,r.saved));
   if(!scanned){const p=document.createElement('p');p.className='item note plain';p.style.margin=0;p.textContent='Looking for networks...';box.append(p);}
   if(more)row('More networks',String(rows.length-cap),undefined,()=>{all=true;drawNets();});
   row('Other network','','',pick('',false));
@@ -346,12 +359,27 @@ $('show').onclick=()=>showPass($('pass').type==='password');
 $('joinForm').onsubmit=async e=>{e.preventDefault();
   const ssid=chosen||$('other').value.trim(),open=$('passWrap').hidden,pass=open?'':$('pass').value;
   if(!ssid){setMsg($('joinMsg'),'Enter the network name.',true);return;}
-  if(!open&&(chosen||pass)&&pass.length<8){setMsg($('joinMsg'),'Wi-Fi passwords have at least 8 characters.',true);return;}
+  if(!open&&(chosen&&!savedPick||pass)&&pass.length<8){setMsg($('joinMsg'),'Wi-Fi passwords have at least 8 characters.',true);return;}
   $('join').disabled=true;setMsg($('joinMsg'),'',true);
   try{const j=await post('/api/wifi',new URLSearchParams({ssid,pass}));if(!j.ok){setMsg($('joinMsg'),j.error,true);$('join').disabled=false;return;}}catch(e){}
   chosen=null;showPass(false);$('pass').value='';drawNets();scrollTo(0,0);
   setMsg($('wifiMsg'),'Joining '+ssid+'. Your phone may lose the display for a moment. If it does, the display shows how it went.');
   clearInterval(poll);poll=setInterval(loadState,2000);
+};
+
+$('later').onclick=async()=>{const ssid=$('other').value.trim(),pass=$('pass').value;
+  if(!ssid){setMsg($('joinMsg'),'Enter the network name.',true);return;}
+  if(pass&&pass.length<8){setMsg($('joinMsg'),'Wi-Fi passwords have at least 8 characters.',true);return;}
+  try{const j=await post('/api/wifi',new URLSearchParams({ssid,pass,later:1}));
+    if(!j.ok){setMsg($('joinMsg'),j.error,true);return;}
+    chosen=null;showPass(false);$('pass').value=$('other').value='';await loadState();drawNets();scrollTo(0,0);
+  }catch(e){setMsg($('joinMsg'),'Couldn\'t reach the display.',true);}
+};
+$('forget').onclick=async()=>{
+  try{const j=await post('/api/wifi/forget',new URLSearchParams({ssid:chosen}));
+    if(!j.ok){setMsg($('joinMsg'),j.error,true);return;}
+    chosen=null;await loadState();drawNets();
+  }catch(e){setMsg($('joinMsg'),'Couldn\'t reach the display.',true);}
 };
 
 // ---- the map: Leaflet with OpenStreetMap's own tiles (no API key), loaded by the phone from the
@@ -486,6 +514,12 @@ function savePrefs(){
 }
 $('display').addEventListener('input',()=>{prefSeq++;showPrefs();});
 $('display').addEventListener('change',e=>{if(e.target.name==='clock24')fillHours();showPrefs();showRadius();showMenu();savePrefs();});
+
+const setHealth=async url=>{setMsg($('healthErr'),'',true);
+  try{const j=await post('/api/health',new URLSearchParams({url}));if(j.ok){$('healthUrl').value='';loadState();}else setMsg($('healthErr'),j.error,true);}
+  catch(e){setMsg($('healthErr'),'Couldn\'t reach the display.',true);}};
+$('healthSave').onclick=()=>{const u=$('healthUrl').value.trim();if(u)setHealth(u);else setMsg($('healthErr'),'Enter an address that starts with https://',true);};
+$('healthStop').onclick=()=>setHealth('');
 
 $('otaCheck').onclick=async()=>{
   try{await post('/api/ota/check');setMsg($('otaMsg'),'Checking...');}catch(e){setMsg($('otaMsg'),'Couldn\'t reach the display.',true);}

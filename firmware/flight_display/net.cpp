@@ -18,6 +18,7 @@ static uint32_t retryDelayMs = WIFI_RETRY_MIN_MS;
 // Set by the Wi-Fi event task: a begin() is still scanning / authenticating.
 static volatile bool attempting;
 static volatile uint32_t attemptEndedMs;
+static uint8_t tryNext;          // which saved network to try next; 0 = a new round
 static bool mdnsStarted;
 static bool everOnline;          // since boot
 
@@ -46,9 +47,16 @@ static void beginAttempt(const char* ssid, const char* pass) {
 }
 
 static void beginStation() {
-  Settings s = settingsGet();
-  if (!s.ssid[0]) return;
-  beginAttempt(s.ssid, s.pass);
+  WifiNet nets[WIFI_NETS];
+  const int n = settingsNets(nets);
+  if (!n) return;
+  const WifiNet& w = nets[tryNext % n];
+  tryNext = (tryNext + 1) % n;
+  if (strcmp(info.trying, w.ssid)) {
+    strlcpy(info.trying, w.ssid, sizeof info.trying);
+    changed();
+  }
+  beginAttempt(w.ssid, w.pass);
 }
 
 // Down and not in setup: try again once the last attempt has failed and the
@@ -58,9 +66,11 @@ static void stationRetry(uint32_t now) {
     if (now - lastRetryMs > WIFI_ATTEMPT_STUCK_MS) beginStation();
     return;
   }
-  if (now - attemptEndedMs < retryDelayMs) return;
+  // The other saved networks straight away; back off between rounds.
+  const bool newRound = tryNext == 0;
+  if (now - attemptEndedMs < (newRound ? retryDelayMs : WIFI_RETRY_MIN_MS)) return;
   beginStation();
-  retryDelayMs = min<uint32_t>(retryDelayMs * 2, WIFI_RETRY_MAX_MS);
+  if (newRound) retryDelayMs = min<uint32_t>(retryDelayMs * 2, WIFI_RETRY_MAX_MS);
 }
 
 static void startSetup() {
@@ -85,6 +95,13 @@ static void stopSetup() {
 static void goOnline() {
   info.mode = NetMode::Online;
   everOnline = true;
+  tryNext = 0;
+  // Came up on one of the others: it goes first from now on.
+  WifiNet nets[WIFI_NETS];
+  const int n = settingsNets(nets);
+  const String on = WiFi.SSID();
+  for (int i = 1; i < n; i++)
+    if (on == nets[i].ssid) settingsNetAdd(nets[i].ssid, nets[i].pass, true);
   strlcpy(info.ip, WiFi.localIP().toString().c_str(), sizeof info.ip);
   info.message[0] = 0;
   if (!mdnsStarted && MDNS.begin(HOSTNAME)) {
@@ -159,10 +176,7 @@ bool netJoin(const char* ssid, const char* pass) {
 static void pollJoin(uint32_t now) {
   if (!joinActive) return;
   if (WiFi.status() == WL_CONNECTED && WiFi.SSID() == joinSsid) {
-    Settings s = settingsGet();
-    strlcpy(s.ssid, joinSsid, sizeof s.ssid);
-    strlcpy(s.pass, joinPass, sizeof s.pass);
-    settingsSave(s);
+    settingsNetAdd(joinSsid, joinPass, true);  // the ones before it stay saved
     joinActive = false;
     setMessage("Connected to \"%s\". Restarting...", joinSsid);
     restartAtMs = now + 4000;  // long enough to read, and for the page to see it
@@ -174,7 +188,8 @@ static void pollJoin(uint32_t now) {
     info.joining = false;
     setMessage("Couldn't join \"%s\". Check the password and try again.", joinSsid);
     WiFi.disconnect();
-    beginStation();  // back to the saved network, if any
+    tryNext = 0;
+    beginStation();  // back to the saved networks, if any
   }
 }
 
@@ -203,7 +218,9 @@ void netLoop() {
       stationRetry(now);
       if (now - lostSinceMs > (everOnline ? SETUP_AFTER_MS : SETUP_AFTER_BOOT_MS)) {
         startSetup();
-        setMessage("Can't reach \"%s\".", settingsGet().ssid);
+        WifiNet nets[WIFI_NETS];
+        if (settingsNets(nets) > 1) setMessage("Can't reach any saved network.");
+        else setMessage("Can't reach \"%s\".", settingsGet().ssid);
       }
       break;
 
@@ -223,7 +240,10 @@ void netLoop() {
         goOnline();
         break;
       }
-      if (settingsHaveWifi() && clients == 0 && now - lastRetryMs > SETUP_RETRY_MS) beginStation();
+      // A round of the saved networks every so often, one after another.
+      if (settingsHaveWifi() && clients == 0 &&
+          (now - lastRetryMs > SETUP_RETRY_MS || (tryNext && !attempting && now - attemptEndedMs > WIFI_RETRY_MIN_MS)))
+        beginStation();
       break;
     }
   }

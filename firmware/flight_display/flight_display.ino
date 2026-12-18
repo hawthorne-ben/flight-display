@@ -15,6 +15,7 @@
 #include "display.h"
 #include "flights.h"
 #include "ground.h"
+#include "health.h"
 #include "ota.h"
 #include "history.h"
 #include "logbook.h"
@@ -232,7 +233,10 @@ static bool handleTouch(uint32_t now, const UiStatus& st) {
 
 static UiStatus readStatus() {
   UiStatus st{};
-  st.wifi = netInfo().mode == NetMode::Online;
+  static NetInfo net;
+  net = netInfo();
+  st.wifi = net.mode == NetMode::Online;
+  st.joining = net.trying;
   st.nowMs = millis();
   time_t t = time(nullptr);
   st.timeValid = t > 1700000000;  // NTP has synced
@@ -325,6 +329,7 @@ void setup() {
   pinMode(PIN_RESET_BUTTON, PIN_RESET_BUTTON_MODE);
 
   settingsLoad();
+  healthBegin();
   otaBegin();  // did the last update roll back? and log this boot
   if (!displayBegin()) Serial.println("display: unexpected size, check board.h rotation");
   if (!uiBegin()) {

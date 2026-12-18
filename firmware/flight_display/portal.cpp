@@ -11,6 +11,7 @@
 #include "config.h"
 #include "flights.h"
 #include "ground.h"
+#include "health.h"
 #include "net.h"
 #include "portal_fonts.h"
 #include "portal_page.h"
@@ -56,6 +57,10 @@ static void handleState() {
   JsonDocument doc;
   doc["mode"] = n.mode == NetMode::Online ? "online" : n.mode == NetMode::Setup ? "setup" : "connecting";
   doc["ssid"] = s.ssid;  // never the password
+  WifiNet nets[WIFI_NETS];
+  const int saved = settingsNets(nets);
+  JsonArray names = doc["nets"].to<JsonArray>();
+  for (int i = 0; i < saved; i++) names.add(nets[i].ssid);
   doc["ip"] = n.ip;
   doc["joining"] = n.joining;
   doc["message"] = n.message;
@@ -82,6 +87,7 @@ static void handleState() {
   doc["cloudCover"] = weatherCloudCover();
   doc["version"] = FW_VERSION;
   otaStateJson(doc["ota"].to<JsonObject>());
+  healthStateJson(doc["health"].to<JsonObject>());
   doc["host"] = HOSTNAME;
   sendJson(doc);
 }
@@ -134,9 +140,37 @@ static void handleWifi() {
     return sendError("Wi-Fi passwords are 8 to 64 characters.");
   JsonDocument doc;
   doc["ok"] = true;
+  if (server.arg("later") == "1") {  // for another place: saved without trying it
+    if (!settingsNetAdd(ssid.c_str(), pass.c_str(), false)) return sendError("It can hold 5 networks. Forget one first.");
+    return sendJson(doc);
+  }
+  if (pass.isEmpty()) {  // a saved one: no need to type its password again
+    WifiNet nets[WIFI_NETS];
+    const int n = settingsNets(nets);
+    for (int i = 0; i < n; i++)
+      if (ssid == nets[i].ssid) pass = nets[i].pass;
+  }
   sendJson(doc);  // reply before the radio leaves this network
   delay(100);
   netJoin(ssid.c_str(), pass.c_str());
+}
+
+static void handleForget() {
+  const String ssid = server.arg("ssid");
+  if (netInfo().mode == NetMode::Online && ssid == WiFi.SSID()) return sendError("The display is using that network.");
+  if (!settingsNetRemove(ssid.c_str())) return sendError("Couldn't forget it.");
+  JsonDocument doc;
+  doc["ok"] = true;
+  sendJson(doc);
+}
+
+static void handleHealth() {
+  String url = server.arg("url");
+  url.trim();
+  if (!healthSetUrl(url.c_str())) return sendError("Enter an address that starts with https://");
+  JsonDocument doc;
+  doc["ok"] = true;
+  sendJson(doc);
 }
 
 static void handleSettings() {
@@ -213,6 +247,8 @@ void portalBegin() {
   server.on("/api/state", HTTP_GET, handleState);
   server.on("/api/scan", HTTP_GET, handleScan);
   server.on("/api/wifi", HTTP_POST, handleWifi);
+  server.on("/api/wifi/forget", HTTP_POST, handleForget);
+  server.on("/api/health", HTTP_POST, handleHealth);
   server.on("/api/settings", HTTP_POST, handleSettings);
   server.on("/api/prefs", HTTP_POST, handlePrefs);
   server.on("/api/ota/check", HTTP_POST, [] {  // only asks the board to look on GitHub

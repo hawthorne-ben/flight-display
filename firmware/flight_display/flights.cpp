@@ -16,6 +16,7 @@
 #include "planes.h"
 #include "seen.h"
 #include "ground.h"
+#include "health.h"
 #include "settings.h"
 
 static SemaphoreHandle_t lock;
@@ -739,6 +740,8 @@ static void startClock() {
 
 static volatile uint32_t heartbeatMs;
 uint32_t flightsHeartbeatMs() { return heartbeatMs; }
+static volatile uint32_t lastGoodMs;
+uint32_t flightsLastGoodMs() { return lastGoodMs; }
 
 // One poll: adsb.fi, falling back to adsb.lol after repeated failures. Returns
 // the delay before the next one: the normal interval, or longer while sources
@@ -785,7 +788,7 @@ static uint32_t pollOnce() {
   if (code == 200) {
     otaConfirmIfPending();  // a new image has reached real flight data
     failStreak = 0;
-    lastOkMs = millis();
+    lastOkMs = lastGoodMs = millis();
     enrich(seenNow, seenCount, false);  // cached details for everything, so the pick can use them
     logbookObserve(seenNow, seenCount, time(nullptr));  // the month log, for the stats page
     pick(next);
@@ -864,6 +867,8 @@ static void fetchTask(void*) {
     uint32_t wait = pollOnce();
     heartbeatMs = millis();
     pollWeather();
+    heartbeatMs = millis();
+    healthPoll();
     heartbeatMs = millis();
     otaPoll();  // between polls: the only TLS session open is this one
     heartbeatMs = millis();

@@ -26,6 +26,8 @@ void otaConfirmIfPending();
 // The settings page's "Check for updates".
 void otaRequestCheck();
 OtaStatus otaStatus();
+// Why it last started: "power on", "restart", "crash"...
+const char* otaResetReason();
 // Serial: "ota url <manifest>", "ota check", "ota status".
 void otaCommand(const char* args);
 // History and update state for /api/state.

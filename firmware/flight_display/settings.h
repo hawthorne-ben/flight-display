@@ -26,6 +26,18 @@ struct Settings {
 enum : uint8_t { QUIET_OFF = 0, QUIET_DIM = 1, QUIET_DARK = 2 };
 enum : uint8_t { UNITS_IMPERIAL = 0, UNITS_AVIATION = 1, UNITS_METRIC = 2 };
 
+// Saved networks, in the order they're tried: the one it was last on comes first, and is the
+// ssid and pass in Settings. Call these from loop() only.
+constexpr int WIFI_NETS = 5;
+struct WifiNet {
+  char ssid[33];
+  char pass[65];
+};
+int settingsNets(WifiNet out[WIFI_NETS]);  // returns how many
+// Adds a network, first or last, or updates its password. First drops the last if full; last refuses.
+bool settingsNetAdd(const char* ssid, const char* pass, bool first);
+bool settingsNetRemove(const char* ssid);
+
 void settingsLoad();
 Settings settingsGet();                    // thread-safe copy
 bool settingsSave(const Settings& s);      // persists Wi-Fi + location and replaces the live copy

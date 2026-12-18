@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <Preferences.h>
+#include <esp_heap_caps.h>
 #include <esp_system.h>
 #include <string.h>
 #include <time.h>
@@ -76,6 +77,8 @@ const char* resetName(uint8_t r) {
   }
 }
 }  // namespace
+
+const char* otaResetReason() { return resetName((uint8_t)esp_reset_reason()); }
 
 #if defined(BOARD_ES3C43P)
 // ---------------------------------------------------------------- updates
@@ -417,7 +420,11 @@ void otaPoll() {
   if (!asked) nextCheckMs = nextNightly();
   if (WiFi.status() != WL_CONNECTED) return;
   watchdogRelaxed(true);
+  // Checking GitHub's certificates takes many small pieces of memory, normally all from the
+  // little internal RAM, which Wi-Fi also needs: let them go to PSRAM meanwhile.
+  heap_caps_malloc_extmem_enable(64);
   check();
+  heap_caps_malloc_extmem_enable(CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL);
   watchdogRelaxed(false);
 }
 

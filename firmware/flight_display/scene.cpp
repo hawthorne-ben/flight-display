@@ -507,7 +507,18 @@ static uint32_t frameNo;
 
 static bool mountSd() {
   SPI.begin(PIN_SD_SCLK, PIN_SD_MISO, PIN_SD_MOSI, PIN_SD_CS);
-  return SD.begin(PIN_SD_CS, SPI, 20000000) || SD.begin(PIN_SD_CS, SPI, 4000000);
+  // A card cut off in the middle of something (a reset) can refuse the first tries.
+  for (int i = 0; i < 4; i++) {
+    if (i) {
+      SD.end();
+      delay(250 * i);
+    }
+    if (SD.begin(PIN_SD_CS, SPI, 20000000) || SD.begin(PIN_SD_CS, SPI, 4000000)) {
+      if (i) Serial.printf("scene: SD card opened on try %d\n", i + 1);
+      return true;
+    }
+  }
+  return false;
 }
 
 // The filesystem image carries the sprites and an index (name, size, CRC per
@@ -558,7 +569,7 @@ static bool syncToSd(const char* index) {
   return !failed;
 }
 
-// Load a sprite from the card if it isn't already, evicting the least recently
+// Load a sprite from the card (or from flash, without one) if it isn't already, evicting the least recently
 // drawn when the cache is full. False if it can't be read.
 static bool ensureLoaded(SpriteFile* s) {
   s->used = ++frameNo;
@@ -580,7 +591,9 @@ static bool ensureLoaded(SpriteFile* s) {
   while (loaded >= CACHED && evict()) {}
   char path[48];
   snprintf(path, sizeof path, "/sprites/%s.spr", s->name);
-  File f = SD.open(path, "r");
+  File f = SD.cardType() != CARD_NONE ? SD.open(path, "r") : File();
+  const bool flash = !f || f.size() <= 12;
+  if (flash) f = LittleFS.open(path, "r");
   const size_t n = f ? f.size() : 0;
   uint8_t* buf = nullptr;
   if (n > 12)
@@ -592,7 +605,8 @@ static bool ensureLoaded(SpriteFile* s) {
     s->n = n;
     s->data = buf;
     s->failedMs = 0;
-    Serial.printf("scene: loaded %s, %u KB in %lu ms\n", s->name, (unsigned)(n / 1024), (unsigned long)(millis() - t0));
+    Serial.printf("scene: loaded %s, %u KB in %lu ms%s\n", s->name, (unsigned)(n / 1024), (unsigned long)(millis() - t0),
+                  flash ? " from flash" : "");
     return true;
   }
   Serial.printf("scene: can't load %s: %s (%u KB; PSRAM %u KB free, largest piece %u KB)\n", s->name,
@@ -637,24 +651,24 @@ void sceneCheckSprites() {
 
 void sceneBegin() {
 #ifdef SPRITES_ON_SD
+  bool onSd = false;
   size_t idxLen = 0;
   if (char* index = (char*)readAll("/sprites/index.txt", &idxLen)) {
-    if (syncToSd(index)) {
-      int lines = 0;
-      for (char* p = index; *p; p++) lines += *p == '\n';
-      sprites = (SpriteFile*)calloc(lines ? lines : 1, sizeof(SpriteFile));
-      for (char* line = strtok(index, "\n"); line && sprites && spriteCount < lines; line = strtok(nullptr, "\n")) {
-        unsigned size = 0;
-        if (sscanf(line, "%15s %u", sprites[spriteCount].name, &size) == 2) sprites[spriteCount++].n = size;
-      }
-    } else {
-      Serial.println("scene: no SD card for the sprites; loading them from flash");
+    // Loaded one by one as they're needed either way: all of them don't fit in memory.
+    onSd = syncToSd(index);
+    if (!onSd) Serial.println("scene: no SD card for the sprites; loading them from flash");
+    int lines = 0;
+    for (char* p = index; *p; p++) lines += *p == '\n';
+    sprites = (SpriteFile*)calloc(lines ? lines : 1, sizeof(SpriteFile));
+    for (char* line = strtok(index, "\n"); line && sprites && spriteCount < lines; line = strtok(nullptr, "\n")) {
+      unsigned size = 0;
+      if (sscanf(line, "%15s %u", sprites[spriteCount].name, &size) == 2) sprites[spriteCount++].n = size;
     }
     free(index);
   }
   if (spriteCount) {
     loadAliases();
-    Serial.printf("scene: %d sprites on the SD card, %d type aliases\n", spriteCount, aliasCount);
+    Serial.printf("scene: %d sprites %s, %d type aliases\n", spriteCount, onSd ? "on the SD card" : "in flash", aliasCount);
     return;
   }
 #endif

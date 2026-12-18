@@ -68,6 +68,8 @@ struct Snapshot {
 };
 
 void flightsBegin();
+// millis() of the last poll that got flight data, 0 if none since it started.
+uint32_t flightsLastGoodMs();
 // Latest cloud cover at home, 0-100 %, or -1 if unknown (not fetched yet, or stale).
 int weatherCloudCover();
 // millis() of the flight task's last completed poll attempt (success or not), 0 before the first.

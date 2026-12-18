@@ -19,6 +19,7 @@
 #endif
 
 static Settings current;
+static WifiNet extra[WIFI_NETS - 1];  // the saved networks after the first; loop() only
 static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
 static char setupPass[11];
 static volatile uint32_t version;
@@ -63,6 +64,14 @@ void settingsLoad() {
     if (p.isKey("ssid")) {
       p.getString("ssid", s.ssid, sizeof s.ssid);
       p.getString("pass", s.pass, sizeof s.pass);
+    }
+    for (int i = 0; i < WIFI_NETS - 1; i++) {  // "ssid1", "pass1"... with no gaps
+      char ks[8], kp[8];
+      snprintf(ks, sizeof ks, "ssid%d", i + 1);
+      snprintf(kp, sizeof kp, "pass%d", i + 1);
+      if (!p.isKey(ks)) break;
+      p.getString(ks, extra[i].ssid, sizeof extra[i].ssid);
+      if (p.isKey(kp)) p.getString(kp, extra[i].pass, sizeof extra[i].pass);
     }
     if (p.isKey("lat")) {
       s.lat = p.getDouble("lat", s.lat);
@@ -125,6 +134,68 @@ bool settingsSave(const Settings& s) {
   return ok;
 }
 
+int settingsNets(WifiNet out[WIFI_NETS]) {
+  Settings s = settingsGet();
+  int n = 0;
+  if (s.ssid[0]) {
+    strlcpy(out[n].ssid, s.ssid, sizeof out[n].ssid);
+    strlcpy(out[n++].pass, s.pass, sizeof out[0].pass);
+  }
+  for (const WifiNet& e : extra)
+    if (e.ssid[0]) out[n++] = e;
+  return n;
+}
+
+static bool saveNets(const WifiNet* nets, int n) {
+  Preferences p;
+  if (!p.begin("cfg", false)) return false;
+  bool ok = true;
+  memset(extra, 0, sizeof extra);
+  for (int i = 1; i < WIFI_NETS; i++) {
+    char ks[8], kp[8];
+    snprintf(ks, sizeof ks, "ssid%d", i);
+    snprintf(kp, sizeof kp, "pass%d", i);
+    if (i < n) {
+      extra[i - 1] = nets[i];
+      ok &= p.putString(ks, nets[i].ssid) == strlen(nets[i].ssid) && p.putString(kp, nets[i].pass) == strlen(nets[i].pass);
+    } else {
+      if (p.isKey(ks)) p.remove(ks);
+      if (p.isKey(kp)) p.remove(kp);
+    }
+  }
+  p.end();
+  Settings s = settingsGet();
+  strlcpy(s.ssid, n ? nets[0].ssid : "", sizeof s.ssid);
+  strlcpy(s.pass, n ? nets[0].pass : "", sizeof s.pass);
+  return settingsSave(s) && ok;
+}
+
+bool settingsNetAdd(const char* ssid, const char* pass, bool first) {
+  if (!*ssid) return false;
+  WifiNet nets[WIFI_NETS + 1], add{};
+  strlcpy(add.ssid, ssid, sizeof add.ssid);
+  strlcpy(add.pass, pass, sizeof add.pass);
+  int n = settingsNets(nets), at = 0;
+  while (at < n && strcmp(nets[at].ssid, ssid)) at++;
+  if (!first) {
+    if (at == n && n == WIFI_NETS) return false;
+    nets[at] = add;
+    return saveNets(nets, at == n ? n + 1 : n);
+  }
+  for (int i = at; i > 0; i--) nets[i] = nets[i - 1];
+  nets[0] = add;
+  if (at == n) n++;
+  return saveNets(nets, n < WIFI_NETS ? n : WIFI_NETS);
+}
+
+bool settingsNetRemove(const char* ssid) {
+  WifiNet nets[WIFI_NETS];
+  int n = settingsNets(nets), k = 0;
+  for (int i = 0; i < n; i++)
+    if (strcmp(nets[i].ssid, ssid)) nets[k++] = nets[i];
+  return k < n && saveNets(nets, k);
+}
+
 bool settingsSavePrefs(const Settings& s) {
   Preferences p;
   if (!p.begin("cfg", false)) return false;
@@ -143,6 +214,10 @@ bool settingsSavePrefs(const Settings& s) {
 void settingsFactoryReset() {
   Preferences p;
   if (p.begin("cfg", false)) {
+    p.clear();
+    p.end();
+  }
+  if (p.begin("health", false)) {  // health reports go off too
     p.clear();
     p.end();
   }

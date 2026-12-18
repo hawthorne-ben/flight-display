@@ -1460,7 +1460,7 @@ static void renderCardFrame(const Snapshot* s, const UiStatus& st, bool full) {
       drawGroundLoader(st);
     } else if (!s) {
       char joining[48];
-      snprintf(joining, sizeof joining, "Joining %s", settingsGet().ssid);
+      snprintf(joining, sizeof joining, "Joining %s", st.joining && *st.joining ? st.joining : settingsGet().ssid);
       drawLoaderText(st, st.wifi ? "Looking up" : "Connecting", st.wifi ? "Checking the sky" : joining);
     }
     if (cardPx)
@@ -1551,7 +1551,7 @@ void uiRender(const Snapshot* s, const UiStatus& st, bool full) {
     drawGroundLoader(st);
   } else if (!s) {
     char joining[48];
-    snprintf(joining, sizeof joining, "Joining %s", settingsGet().ssid);
+    snprintf(joining, sizeof joining, "Joining %s", st.joining && *st.joining ? st.joining : settingsGet().ssid);
     drawLoaderText(st, st.wifi ? "Looking up" : "Connecting", st.wifi ? "Checking the sky" : joining);
   }
   if (full) tintRect(PANEL_W, 0, SCREEN_W - PANEL_W, SCREEN_H);  // the column

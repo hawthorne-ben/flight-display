@@ -8,6 +8,7 @@
 #include "net.h"
 
 struct UiStatus {
+  const char* joining;  // the network it's connecting to, null or empty if unknown
   bool wifi;
   bool timeValid;
   struct tm now;     // local time, valid when timeValid
