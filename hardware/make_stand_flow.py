@@ -40,7 +40,8 @@ PLATE_T, PLATE_GAP, PLATE_BOTTOM = 7.7, 2.0, -49.47   # cast plate, held PLATE_G
 STAND_ANGLE = 25.0
 PLATE_CLEAR = 7.5                        # plate's lowest edge above the desk
 FRAME_Z = -6.4                           # limb centres behind the PCB's back face
-SEAT = 7.6                               # screw heads sit on a small flat here: M2x16 then goes 4.8 mm into the plate, past a nut, washer and nut (3.5 mm)
+SEAT = 8.8                               # screw heads sit on a small flat here: M2x16 then goes 3.6 mm into the plate, through nut, washer and nut (3.5 mm).
+                                         # The casting screw leaves a 5.3 mm hole (4.4 in older casts). At 7.6 the tip hit stone and pushed a nut out
 SCREW_D, HEAD_D, POST_D = 2.4, 4.4, 5.0
 BLEND = 3.0                              # fillet size where limbs meet
 VOX = 0.4
@@ -58,17 +59,17 @@ def limbs(sx):
     """(points, radii) of one side's limbs; sx = 1 is the right side seen from the front. The two sides are
     siblings, not mirror images: same screws, but the right one forks higher and stands wider at the back."""
     f = FRAME_Z
-    bot, top = w(HOLE_X, -HOLE_Y, f), w(HOLE_X, HOLE_Y, f)
+    bot, top = w(HOLE_X, -HOLE_Y, f - 0.6), w(HOLE_X, HOLE_Y, f - 0.6)   # a little further back, for a full flat under the head
     if sx > 0:
-        front = [((56.8, -17.5, 1.6), 1.6), (w(58.0, -42, f), 2.5), (bot, 2.7), (w(51.6, -14, f), 2.4),
-                 (w(41.8, 6.5, f - 0.5), 2.6), (w(45.6, 18.5, f), 2.4), (w(52.3, 26.5, f), 2.4), (top, 2.7)]
+        front = [((56.8, -17.5, 1.6), 1.6), (w(58.0, -42, f), 2.5), (bot, 2.95), (w(51.6, -14, f), 2.4),
+                 (w(41.8, 6.5, f - 0.5), 2.6), (w(45.6, 18.5, f), 2.4), (w(52.3, 26.5, f), 2.4), (top, 2.95)]
         # Rear leg and branch start thin, buried in the limb they leave, so the joint doesn't bulge.
         rear = [(w(45.4, 16.5, f), 0.6), (w(41.8, 7.5, f - 0.7), 1.5), ((38.3, 18.2, 37.5), 2.4), ((34.0, 26.5, 20.0), 2.4),
                 (foot(28.0), 2.5)]
         branch = [((37.9, 19.2, 35.0), 0.5), ((38.6, 20.4, 28.0), 1.2), ((43.6, 17.6, 14.5), 1.6), (foot(49.6), 2.0)]
     else:
-        front = [((56.8, -17.5, 1.6), 1.6), (w(58.0, -42, f), 2.5), (bot, 2.7), (w(49.6, -16.5, f), 2.4),
-                 (w(39.6, 1.5, f - 0.5), 2.6), (w(44.0, 15.5, f), 2.4), (w(52.0, 25.5, f), 2.4), (top, 2.7)]
+        front = [((56.8, -17.5, 1.6), 1.6), (w(58.0, -42, f), 2.5), (bot, 2.95), (w(49.6, -16.5, f), 2.4),
+                 (w(39.6, 1.5, f - 0.5), 2.6), (w(44.0, 15.5, f), 2.4), (w(52.0, 25.5, f), 2.4), (top, 2.95)]
         rear = [(w(43.0, 12.5, f), 0.6), (w(39.7, 2.5, f - 0.7), 1.5), ((34.4, 18.0, 33.5), 2.4), ((28.6, 28.6, 16.5), 2.4),
                 (foot(21.0), 2.5)]
         branch = [((34.0, 18.9, 32.0), 0.5), ((34.2, 21.4, 24.5), 1.2), ((38.6, 20.6, 12.5), 1.6), (foot(45.2), 2.0)]
