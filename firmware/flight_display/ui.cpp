@@ -878,23 +878,51 @@ static void drawBadge(const Flight& f, const Brand& b) {
   drawText(COL_X + padX, y + (h + Mono12.capHeight) / 2, &Mono12, BG, label);
 }
 
-// Soft accent glow around the screen edge: the one time it asks to be looked at.
+// Which of the worth-a-look flights get the edge glow: not every widebody, only those of
+// airlines from abroad and the four-engined ones (747, A380, A340). The rest keep the badge.
+static bool glows(const Flight& f) {
+  if (f.notable != Notable::Widebody) return f.notable != Notable::None;
+  char op[4] = {};
+  strlcpy(op, f.callsign, sizeof op);
+  return airlineForeign(op) || (*f.typeCode && planeFamily(f.typeCode) == PlaneFamily::Quad);
+}
+
+// Solid pixels at the very edge, before the glow fades: the glass sits proud of the
+// screen and hides the outermost ones from an angle.
+static constexpr int16_t GLOW_EDGE = 4, GLOW_R = 20;  // the radius as CARD_R
+
+// How strong the glow is, d pixels in from the edge.
+static uint8_t glowAlpha(float d) {
+  static const uint8_t alpha[] = {200, 110, 50, 18, 0};
+  d -= GLOW_EDGE - 1;
+  if (d <= 0) return alpha[0];
+  if (d >= 4) return 0;
+  const int i = (int)d;
+  return lroundf(alpha[i] + (alpha[i + 1] - alpha[i]) * (d - i));
+}
+
+// Soft accent glow around the screen edge, its inside corners rounded like the card's:
+// the one time it asks to be looked at.
 // Only x < clipW is drawn: frames that repaint just the panel mustn't blend it
 // again onto the column, which isn't repainted.
 static void drawGlow(uint16_t color, int16_t clipW) {
   uint16_t* fb = c->getBuffer();
-  static const uint8_t alpha[] = {200, 110, 50, 18};
-  for (int i = 0; i < 4; i++) {
-    for (int16_t x = i; x < SCREEN_W - i && x < clipW; x++) {
-      fb[i * SCREEN_W + x] = blend565(fb[i * SCREEN_W + x], color, alpha[i]);
-      fb[(SCREEN_H - 1 - i) * SCREEN_W + x] = blend565(fb[(SCREEN_H - 1 - i) * SCREEN_W + x], color, alpha[i]);
-    }
-    for (int16_t y = i + 1; y < SCREEN_H - 1 - i; y++) {
-      fb[y * SCREEN_W + i] = blend565(fb[y * SCREEN_W + i], color, alpha[i]);
-      if (SCREEN_W - 1 - i < clipW)
-        fb[y * SCREEN_W + SCREEN_W - 1 - i] = blend565(fb[y * SCREEN_W + SCREEN_W - 1 - i], color, alpha[i]);
-    }
+  auto put = [&](int16_t x, int16_t y, uint8_t a) {
+    if (a && x < clipW) fb[y * SCREEN_W + x] = blend565(fb[y * SCREEN_W + x], color, a);
+  };
+  constexpr int16_t K = GLOW_EDGE + GLOW_R;  // the corner squares; the straight sides run between them
+  for (int16_t i = 0; i < GLOW_EDGE + 3; i++) {
+    const uint8_t a = glowAlpha(i);
+    for (int16_t x = K; x < SCREEN_W - K; x++) put(x, i, a), put(x, SCREEN_H - 1 - i, a);
+    for (int16_t y = K; y < SCREEN_H - K; y++) put(i, y, a), put(SCREEN_W - 1 - i, y, a);
   }
+  for (int16_t y = 0; y < K; y++)
+    for (int16_t x = 0; x < K; x++) {
+      const float dx = K - x - 0.5f, dy = K - y - 0.5f;
+      const uint8_t a = glowAlpha(K - sqrtf(dx * dx + dy * dy) - 0.5f);
+      put(x, y, a), put(SCREEN_W - 1 - x, y, a);
+      put(x, SCREEN_H - 1 - y, a), put(SCREEN_W - 1 - x, SCREEN_H - 1 - y, a);
+    }
 }
 
 // Which way: a thin arrow like the route arrow, pointing from you toward the
@@ -1119,6 +1147,7 @@ static void renderPanel(const Snapshot* s, const UiStatus& st) {
   sceneSetFly(CARD_UI ? flyOffset(st.nowMs) : 0);
   planeOnScreen = s && s->count;
   if (!s || s->count == 0) {
+    sceneSetMoon(st.timeValid ? st.moonDeg : 180);
     sceneDraw(c->getBuffer(), SCREEN_W, sceneW, SCREEN_H, planeX, sky.sunElevDeg, st.cloudCover, st.nowMs, 0, s ? nullptr : "B748",
               "", PlaneFamily::Quad);
   } else {
@@ -1128,6 +1157,7 @@ static void renderPanel(const Snapshot* s, const UiStatus& st) {
     brandCallsign(f, cs);
     if (airlineCallsign(cs)) strlcpy(icao, cs, sizeof icao);
     PROF_BEGIN(PROF_AIRCRAFT);
+    sceneSetMoon(st.timeValid ? st.moonDeg : 180);
     sceneDraw(c->getBuffer(), SCREEN_W, sceneW, SCREEN_H, planeX, sky.sunElevDeg, st.cloudCover, st.nowMs, f.speedKt, f.typeCode,
               icao, planeType(f.typeCode, f.speedKt).family);
     PROF_END(PROF_AIRCRAFT);
@@ -1475,7 +1505,7 @@ static void renderCardFrame(const Snapshot* s, const UiStatus& st, bool full) {
   drawSkyButtons(s, st);
   drawGear(st.gearAlpha);
   sceneDrawFlyer(c->getBuffer(), SCREEN_W, SCREEN_H);  // over the card
-  if (s && s->count && s->flights[0].notable != Notable::None)
+  if (s && s->count && glows(s->flights[0]))
     drawGlow(tint565(notableColor(s->flights[0], brandFor(s->flights[0]))), SCREEN_W);
 }
 
@@ -1557,7 +1587,7 @@ void uiRender(const Snapshot* s, const UiStatus& st, bool full) {
   if (full) tintRect(PANEL_W, 0, SCREEN_W - PANEL_W, SCREEN_H);  // the column
   else if (!s) tintRect(x, y, w, h);
 
-  if (s && s->count && s->flights[0].notable != Notable::None)
+  if (s && s->count && glows(s->flights[0]))
     drawGlow(tint565(notableColor(s->flights[0], brandFor(s->flights[0]))), x + w);
 
   PROF_BEGIN(PROF_PUSH);

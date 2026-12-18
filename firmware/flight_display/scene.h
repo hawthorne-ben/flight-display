@@ -36,6 +36,9 @@ void sceneSetFly(float s);
 // Where the flying plane is, screen pixels, and whether any of it is on screen.
 bool sceneDrawFlyer(uint16_t* fb, int16_t fbW, int16_t fbH);
 
+// The moon's phase for the next sceneDraw: 0 new, 90 first quarter, 180 full, 270 last quarter.
+void sceneSetMoon(float deg);
+
 // Draw the panel into fb (stride fbW), w x h from the top-left, with the plane and
 // the centre of view at column planeX. With a typeCode
 // (may be "") the plane is drawn too: the best sprite for the type and operator

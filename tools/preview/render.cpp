@@ -193,6 +193,7 @@ int main(int argc, char** argv) {
   st.now.tm_isdst = -1;
   st.nowMs = 1000;
   // Default sky for the samples: a December afternoon under a full deck.
+  st.moonDeg = 180;
   st.sunKnown = true;
   st.sunElevDeg = 16;
   st.sunAzDeg = 200;
@@ -319,6 +320,20 @@ int main(int argc, char** argv) {
     s.flights[0].notable = Notable::Military;
     render("20_military", s, st);
   }
+  {  // Widebodies: only some glow
+    Snapshot s = one({"EVA26", "B-16703", "B77W", "Boeing 777-35E/ER", 6900, -1000, 220, 2.4f, 150, 165,
+                      "EVA Air", "TPE", "Taipei", "SEA", "Seattle"}, 1);
+    s.flights[0].notable = Notable::Widebody;
+    render("20b_widebody_abroad", s, st);
+    Snapshot d = one({"DAL197", "N510DN", "A359", "Airbus A350-941", 5600, -1100, 205, 3.1f, 20, 160,
+                      "Delta Air Lines", "ICN", "Seoul", "SEA", "Seattle"}, 1);
+    d.flights[0].notable = Notable::Widebody;
+    render("20c_widebody_domestic", d, st);
+    Snapshot u = one({"UPS2976", "N607UP", "B748", "Boeing 747-8F", 5600, -1100, 205, 3.1f, 20, 160,
+                      "UPS", "ANC", "Anchorage", "SEA", "Seattle"}, 1);
+    u.flights[0].notable = Notable::Widebody;
+    render("20d_widebody_747", u, st);
+  }
   // 21_quiet_skies retired: something is always shown while anything is in range.
   {  // After dusk: warm palette (the backlight also dims, not shown here)
     UiStatus night = st;
@@ -328,6 +343,17 @@ int main(int argc, char** argv) {
     night.sunAzDeg = 20;
     render("22_night_warm", one({"DAL197", "N510DN", "A359", "Airbus A350-941", 5600, -1100, 205, 3.1f, 20, 160,
                                  "Delta Air Lines", "ICN", "Seoul", "SEA", "Seattle"}, 1), night);
+  }
+  for (int deg = 0; deg < 360; deg += 20) {  // the moon's phases
+    UiStatus night = st;
+    night.now.tm_hour = 21;
+    night.sunElevDeg = -25;
+    night.cloudCover = 60;
+    night.moonDeg = deg;
+    char name[24];
+    snprintf(name, sizeof name, "moon_%03d", deg);
+    render(name, one({"EVA26", "B-16703", "B77W", "Boeing 777-35E/ER", 6900, -1000, 220, 2.4f, 150, 165,
+                      "EVA Air", "TPE", "Taipei", "SEA", "Seattle"}, 1), night);
   }
   {
     Snapshot s{};

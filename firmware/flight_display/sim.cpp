@@ -271,6 +271,7 @@ void simApplyStatus(UiStatus& st) {
     where(la, lo);
     st.sunKnown = true;
     sunPosition(t, la, lo, st.sunElevDeg, st.sunAzDeg);
+    st.moonDeg = moonPhaseDeg(t);
   }
   if (sim.sunSet) {
     st.sunKnown = true;

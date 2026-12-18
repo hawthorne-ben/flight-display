@@ -24,6 +24,16 @@ void sunPosition(time_t utc, double lat, double lon, float& elevDeg, float& azDe
   azDeg = az < 0 ? az + 360 : az;
 }
 
+float moonPhaseDeg(time_t utc) {
+  const double d = (utc - 946728000.0) / 86400.0;  // days since J2000.0
+  const float e = fmod(297.850 + 12.19074912 * d, 360.0);       // mean elongation
+  const float D = rad(e), M = rad(fmod(357.529 + 0.98560028 * d, 360.0));  // and the sun's mean anomaly
+  const float Mm = rad(fmod(134.963 + 13.06499295 * d, 360.0));            // and the moon's
+  const float p = e + 6.289f * sinf(Mm) + 1.274f * sinf(2 * D - Mm) + 0.658f * sinf(2 * D) + 0.214f * sinf(2 * Mm) -
+                  2.101f * sinf(M) - 0.114f * sinf(2 * Mm - 2 * D);
+  return fmodf(p + 720, 360);
+}
+
 float sunElevationDeg(time_t utc, double lat, double lon) {
   float el, az;
   sunPosition(utc, lat, lon, el, az);

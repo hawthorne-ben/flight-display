@@ -9,6 +9,10 @@ float sunElevationDeg(time_t utc, double lat, double lon);
 // Elevation and azimuth (degrees clockwise from north) together.
 void sunPosition(time_t utc, double lat, double lon, float& elevDeg, float& azDeg);
 
+// The moon's phase: how far it has pulled ahead of the sun, 0-360 degrees (0 new, 90 first
+// quarter, 180 full, 270 last quarter). Good to about a degree, or two hours.
+float moonPhaseDeg(time_t utc);
+
 struct NightLook {
   uint8_t brightness;  // backlight 0-255
   float warmth;        // 0 = daytime palette, 1 = full warm shift

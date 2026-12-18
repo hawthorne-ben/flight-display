@@ -20,6 +20,7 @@ struct UiStatus {
   // known) and cloud cover from the weather, 0-100 or -1 if unknown.
   bool sunKnown;
   float sunElevDeg, sunAzDeg;
+  float moonDeg;        // its phase, when timeValid: 0 new, 90 first quarter, 180 full (night.h)
   int8_t cloudCover;
   // Ground imagery download for a new home (ground.h GroundStatus): while it runs
   // the column shows its progress instead of flights.

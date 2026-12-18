@@ -946,6 +946,9 @@ static inline void hspan(int y, int a, int b, uint16_t c) {
   for (int x = a; x < b; x++) row[x] = c;
 }
 
+static float moonDeg = 180;
+void sceneSetMoon(float deg) { moonDeg = deg; }
+
 static void drawSky(const Palette& p, double t) {
   uint16_t band[4];
   for (int i = 0; i < 4; i++) band[i] = to565(p.sky[i]);
@@ -961,19 +964,29 @@ static void drawSky(const Palette& p, double t) {
       Rgb c = mixc(p.sky[0], s.bright == 2 ? Rgb{200, 210, 240} : Rgb{120, 130, 170}, p.stars);
       if (s.y >= Y0 && s.y < Y1) blk[s.y * BW + s.x] = to565(c);
     }
-  // Sun or moon: a flat disc with a faint halo.
+  // Sun or moon: a flat disc with a faint halo. The moon is lit from the right while it
+  // grows and from the left while it shrinks; the dark part barely shows against the sky.
   const float cx = p.sunX * fminf(BW, 2 * CX), cy = p.sunY * HY, r = p.sunR * BH / 240;
   const uint16_t disc = to565(p.sun);
+  const bool moon = p.sunR == NIGHT.sunR;
+  const float edge = cosf(moonDeg * (float)M_PI / 180), side = moonDeg < 180 ? 1 : -1;
+  const uint16_t dark = to565(mixc(p.sky[0], p.sun, 0.09f));
+  const float halo = moon ? 0.125f * (1 - edge) : 0.25f;  // as bright as the part that's lit
+  auto lit = [&](float u, float v) {  // u, v: across the disc, -1 to 1
+    return !moon || side * u > edge * sqrtf(fmaxf(0, 1 - v * v));
+  };
   for (int y = (int)(cy - r - 3); y <= (int)(cy + r + 3); y++) {
     if (y < Y0 || y >= HY || y >= Y1) continue;
     for (int x = (int)(cx - r - 3); x <= (int)(cx + r + 3); x++) {
       if (x < 0 || x >= BW) continue;
       const float d = hypotf(x - cx, y - cy);
-      if (d < r) blk[y * BW + x] = disc;
-      else if (d < r + 3) {
+      if (d < r) {
+        if (lit((x - cx) / r, (y - cy) / r)) blk[y * BW + x] = disc;
+        else if (edge < 0.985f) blk[y * BW + x] = dark;  // within about 10 degrees of new: nothing
+      } else if (d < r + 3) {
         const uint16_t o = blk[y * BW + x];
         Rgb oc = {(float)((o >> 11) << 3), (float)(((o >> 5) & 63) << 2), (float)((o & 31) << 3)};
-        blk[y * BW + x] = to565(mixc(oc, p.sun, 0.25f));
+        blk[y * BW + x] = to565(mixc(oc, p.sun, halo));
       }
     }
   }

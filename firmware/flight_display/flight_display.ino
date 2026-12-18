@@ -246,6 +246,7 @@ static UiStatus readStatus() {
   st.clock24 = cfg.clock24;
   st.units = cfg.units;
   st.sunKnown = st.timeValid;
+  if (st.timeValid) st.moonDeg = moonPhaseDeg(t);
   if (st.sunKnown) sunPosition(t, cfg.lat, cfg.lon, st.sunElevDeg, st.sunAzDeg);
   st.cloudCover = weatherCloudCover();
   GroundStatus g = groundStatus();
@@ -449,6 +450,7 @@ void loop() {
       localtime_r(&p->at, &past.now);
       Settings cfg = settingsGet();
       past.sunKnown = true;
+      past.moonDeg = moonPhaseDeg(p->at);
       sunPosition(p->at, cfg.lat, cfg.lon, past.sunElevDeg, past.sunAzDeg);
     }
     const UiStatus& shownSt = shown == &simSnap && histId ? past : st;
